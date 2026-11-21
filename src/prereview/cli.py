@@ -241,6 +241,17 @@ def main(argv: list[str] | None = None) -> int:
 
     set_backend(_resolve_auth(args.auth, parser))
 
+    if not os.environ.get("S2_API_KEY"):
+        # The keyless pool trips the circuit breaker within a few calls, which also
+        # takes out the published-version check's primary source. Say so up front,
+        # not only in the coverage section after a full run.
+        print(
+            "prereview: warning: S2_API_KEY is not set. Semantic Scholar's keyless pool "
+            "rate-limits within a few calls, so expect reduced citation coverage. A free "
+            "key: https://www.semanticscholar.org/product/api",
+            file=sys.stderr,
+        )
+
     try:
         out_path, report = asyncio.run(
             run_pipeline(

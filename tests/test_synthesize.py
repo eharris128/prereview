@@ -439,6 +439,7 @@ def test_render_hygiene_section_omits_link_block_when_all_pass():
 
 def test_render_methodology_includes_link_check_summary():
     paper = IngestedPaper(
+        source_format="tex",
         title="t",
         link_checks=[
             LinkCheck(url="https://ok.example.org/a", source="tex_url", status=200, ok=True),
@@ -448,6 +449,16 @@ def test_render_methodology_includes_link_check_summary():
     bundle = ReviewBundle(paper=paper, verifications=[], model="m", synthesis_model="s")
     md = syn.render_methodology(bundle)
     assert "1 of 2 URLs unreachable" in md
+
+
+def test_render_methodology_does_not_claim_tex_checks_ran_on_a_pdf():
+    """A PDF run said 'Source-level hygiene checks ran on the .tex source: 0 broken
+    cross-references, 0 unused bibliography entries ...' -- checks that never ran."""
+    bundle = ReviewBundle(paper=IngestedPaper(title="t"), verifications=[], model="m", synthesis_model="s")
+    md = syn.render_methodology(bundle)
+    assert "ran on the .tex source" not in md
+    assert "need .tex input and did not run on this PDF" in md
+    assert "retracted citation" in md  # record-level checks still reported
 
 
 def test_render_methodology_omits_link_check_summary_when_no_urls():
@@ -490,6 +501,7 @@ def test_render_methodology_mentions_models_and_counts():
 
 def _checklist_bundle(*, found: bool, findings: list[ChecklistFinding]) -> ReviewBundle:
     paper = IngestedPaper(
+        source_format="tex",
         title="A Paper",
         references={},
         citations=[],
@@ -1320,3 +1332,32 @@ def test_coverage_section_not_triggered_by_unpaywall_skip():
     bundle.coverage = CoverageReport(unpaywall_skipped=2)
     assert syn.render_coverage_section(bundle) is None
     assert not bundle.coverage.has_coverage_gap
+
+
+# ---------------------------------------------------------------------------
+# abstract-only "supports" and web resources are not issues
+
+
+def test_abstract_only_supports_listed_for_full_text_check_not_flagged():
+    """A run reported '1 unique reference flagged' when both cite sites were judged
+    to support the claim; only the evidence was thin."""
+    bundle = _make_bundle([
+        _v(Verdict.SUPPORTS, ref_id="coull", abstract_only=True, sentence="Attacks exploit prefixes (Coull 2007)."),
+        _v(Verdict.DOES_NOT_SUPPORT, ref_id="bad"),
+    ])
+    md = syn.render_citation_issues(bundle)
+    assert "1 unique reference flagged" in md
+    assert "### To check against the full text" in md
+    assert "`coull`: Attacks exploit prefixes (Coull 2007)." in md
+    counts = syn._overall_assessment(None, bundle)
+    assert counts == {"critical": 0, "major": 1, "minor": 0}
+
+
+def test_web_resource_is_neither_an_issue_nor_a_gap():
+    w = _v(Verdict.WEB_RESOURCE, ref_id="mitre", canonical=False)
+    bundle = _make_bundle([w])
+    bundle.coverage = CoverageReport(web_resources=1)
+    assert "No citation issues detected" in syn.render_citation_issues(bundle)
+    assert syn.render_coverage_section(bundle) is None
+    assert not bundle.coverage.has_coverage_gap
+    assert "1 citation points to web resources" in syn.render_methodology(bundle)

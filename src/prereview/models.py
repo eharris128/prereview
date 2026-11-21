@@ -15,6 +15,11 @@ class Verdict(str, Enum):
     ABSTRACT_TOO_THIN = "abstract_too_thin"
     TARGET_UNAVAILABLE = "target_unavailable"
     METADATA_MISMATCH = "metadata_mismatch"
+    # Cited as a web resource (software, documentation, a standards or glossary page):
+    # a URL with an access date and no DOI / arXiv ID. Scholarly indexes are not
+    # expected to hold it, so it is neither resolved nor checked, and never reported
+    # as a ghost or as an infrastructure gap.
+    WEB_RESOURCE = "web_resource"
     # Verification could not be completed for infrastructure reasons — the reference
     # failed to resolve transiently (every source errored after retries), or the
     # verify model call failed after retries. Distinct from a genuine
@@ -111,6 +116,7 @@ class ResolutionStatus(str, Enum):
     RESOLVED = "resolved"
     UNRESOLVED = "unresolved"  # every source authoritatively "not here" — a true ghost
     DEGRADED = "degraded"  # >=1 source failed transiently after retries; not confirmed absent
+    NON_SCHOLARLY = "non_scholarly"  # a web resource (URL + access date, no DOI/arXiv); not looked up
 
 
 class Resolution(BaseModel):
@@ -346,6 +352,10 @@ class NumericFinding(BaseModel):
 
 
 class IngestedPaper(BaseModel):
+    # "pdf" or "tex": which ingester produced this. The source-level checks
+    # (cross-references, unused .bib entries, link health, checklist, anonymization)
+    # only exist for "tex", and the review must not claim they ran otherwise.
+    source_format: str = "pdf"
     title: Optional[str] = None
     abstract: Optional[str] = None
     sections: list[tuple[str, str]] = Field(default_factory=list)  # (heading, body)
@@ -433,6 +443,7 @@ class CoverageReport(BaseModel):
     ghost_unresolved: int = 0  # true ghosts: every source authoritatively not-found
     resolution_degraded: int = 0  # could not resolve (infrastructure failure after retries)
     verification_degraded: int = 0  # resolved, but the verify model call failed after retries
+    web_resources: int = 0  # cited web resources, not looked up; never a coverage gap
     recovered_after_retry: int = 0  # transient calls that succeeded on a retry
     circuit_broken_sources: list[str] = Field(default_factory=list)  # sources stopped mid-run
     synthesis_degraded: bool = False  # prose pass failed; deterministic sections still written

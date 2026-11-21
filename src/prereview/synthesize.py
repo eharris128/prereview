@@ -49,26 +49,34 @@ _PROBLEM_VERDICTS = (
 )
 
 
-def _is_problematic(v: VerificationResult, *, body_load_bearing: bool = True) -> bool:
-    """A citation is problematic if it didn't resolve, didn't support, or only
-    abstract-supports a load-bearing claim.
+def _is_problematic(v: VerificationResult) -> bool:
+    """A citation is problematic if it didn't resolve or didn't support its claim.
 
     Method-attribution cites are judged more leniently: a method paper from
-    year N can't be expected to contain the citing paper's evaluation, so
-    abstract-only "supports" or "abstract too thin" outcomes there are not
-    flagged. The rationale is the same one we put in the verifier prompt —
-    these are structural noise, not real review issues.
+    year N can't be expected to contain the citing paper's evaluation, so an
+    "abstract too thin" outcome there is not flagged. The rationale is the same
+    one we put in the verifier prompt — structural noise, not a review issue.
+
+    An abstract-only "supports" is *not* an issue: the evidence agreed with the
+    claim, it was just thin. Those are listed separately (see
+    :func:`_needs_full_text_check`) so they never inflate the issue count or the
+    Overall assessment.
     """
     if v.verdict in _PROBLEM_VERDICTS:
         return True
-    is_method = v.role == CitationRole.METHOD_ATTRIBUTION
     if v.verdict == Verdict.ABSTRACT_TOO_THIN:
-        return not is_method
-    if body_load_bearing and v.abstract_only and v.verdict == Verdict.SUPPORTS:
-        # Abstract-only "supports" — flag for verification, except for method
-        # attributions where title+authors+abstract are sufficient by design.
-        return not is_method
+        return v.role != CitationRole.METHOD_ATTRIBUTION
     return False
+
+
+def _needs_full_text_check(v: VerificationResult) -> bool:
+    """Abstract-only "supports" on a claim (not a method attribution, where title,
+    authors and abstract are sufficient by design): worth a look at the full text."""
+    return (
+        v.verdict == Verdict.SUPPORTS
+        and v.abstract_only
+        and v.role != CitationRole.METHOD_ATTRIBUTION
+    )
 
 
 def _verdict_label(v: Verdict) -> str:
@@ -80,6 +88,7 @@ def _verdict_label(v: Verdict) -> str:
         Verdict.TARGET_UNAVAILABLE: "Unresolved (potential ghost reference)",
         Verdict.METADATA_MISMATCH: "Metadata mismatch (likely wrong DOI or misattributed entry)",
         Verdict.VERIFICATION_UNAVAILABLE: "Could not verify (infrastructure — re-run)",
+        Verdict.WEB_RESOURCE: "Not checked (web resource)",
     }[v]
 
 
@@ -93,6 +102,7 @@ _SEVERITY: dict[Verdict, int] = {
     Verdict.ABSTRACT_TOO_THIN: 4,
     Verdict.VERIFICATION_UNAVAILABLE: 4,  # not a paper problem; never enters a flagged group
     Verdict.SUPPORTS: 5,
+    Verdict.WEB_RESOURCE: 5,  # not looked up; never enters a flagged group
 }
 
 _BIB_LEVEL_VERDICTS = (Verdict.METADATA_MISMATCH, Verdict.TARGET_UNAVAILABLE)
@@ -224,13 +234,20 @@ def render_citation_issues(bundle: ReviewBundle) -> str:
     out: list[str] = ["## Citation issues", ""]
 
     groups = _group_by_bibkey(bundle.verifications)
+    to_check = [v for v in bundle.verifications if _needs_full_text_check(v)]
     if not groups:
-        out.append(
-            "_No citation issues detected._ Every cited reference resolved against "
-            "Crossref / Semantic Scholar / arXiv / OpenAlex, and every claim was "
-            "supported by the cited paper's full text."
-        )
+        if to_check:
+            out.append(
+                "_No citation issues detected._ Every checked claim was supported by the "
+                "cited work; some of that support came from abstracts only (listed below)."
+            )
+        else:
+            out.append(
+                "_No citation issues detected._ Every checked claim was supported by the "
+                "cited paper's full text."
+            )
         out.append("")
+        out.extend(_render_full_text_checks(to_check))
         return "\n".join(out)
 
     sorted_keys = sorted(
@@ -257,7 +274,27 @@ def render_citation_issues(bundle: ReviewBundle) -> str:
     for i, key in enumerate(sorted_keys, start=1):
         out.extend(_render_group(i, key, groups[key]))
 
+    out.extend(_render_full_text_checks(to_check))
     return "\n".join(out)
+
+
+def _render_full_text_checks(sites: list[VerificationResult]) -> list[str]:
+    """Abstract-only "supports" verdicts: not issues, but worth a look."""
+    if not sites:
+        return []
+    n = len(sites)
+    out = [
+        "### To check against the full text",
+        "",
+        f"_{n} cite site{'s' if n != 1 else ''} judged as supporting the claim from the "
+        "abstract only (abstract-only). These are not issues; a look at the full text "
+        "would confirm them._",
+        "",
+    ]
+    for v in sites:
+        out.append(f"- `{v.ref_id}`: {_quote(v.citation.sentence)[2:]}")
+    out.append("")
+    return out
 
 
 def _quote(s: str) -> str:
@@ -785,7 +822,8 @@ def render_coverage_section(bundle: ReviewBundle) -> Optional[str]:
     ):
         return None  # nothing infrastructure-related to disclose
 
-    resolved = total - ghost - len(degraded)
+    web = sum(1 for v in verifs if v.verdict == Verdict.WEB_RESOURCE)
+    resolved = total - ghost - len(degraded) - web
     lines = ["## Review coverage & reliability", ""]
     if degraded or broken or synth_degraded or artifact_degraded or openreview_degraded or pv_unchecked:
         lines.append(
@@ -800,7 +838,12 @@ def render_coverage_section(bundle: ReviewBundle) -> Optional[str]:
     lines.append("")
     lines.append(
         f"- {resolved} of {total} citation{'' if total == 1 else 's'} resolved and verified; "
-        f"{ghost} genuinely unresolved (shown under Citation issues)."
+        f"{ghost} genuinely unresolved (shown under Citation issues)"
+        + (
+            f"; {web} cite{'' if web == 1 else 's'} to web resources not looked up (see Methodology)."
+            if web
+            else "."
+        )
     )
     if recovered:
         lines.append(
@@ -852,6 +895,22 @@ def render_methodology(bundle: ReviewBundle) -> str:
     total = len(bundle.verifications)
     ghost = sum(1 for v in bundle.verifications if v.verdict == Verdict.TARGET_UNAVAILABLE)
     flagged = sum(1 for v in bundle.verifications if _is_problematic(v))
+    n_check = sum(1 for v in bundle.verifications if _needs_full_text_check(v))
+    n_web = sum(1 for v in bundle.verifications if v.verdict == Verdict.WEB_RESOURCE)
+    extra_counts = ""
+    if n_check:
+        extra_counts += (
+            f" {n_check} abstract-only \"supports\" verdict{'' if n_check == 1 else 's'} "
+            f"{'is' if n_check == 1 else 'are'} listed there for a full-text check, not "
+            "counted as issues."
+        )
+    if n_web:
+        extra_counts += (
+            f" {n_web} citation{'' if n_web == 1 else 's'} point{'s' if n_web == 1 else ''} to web "
+            "resources (a URL with an access date, no DOI or arXiv ID: software, documentation, "
+            "standards pages), which scholarly indexes are not expected to hold; "
+            f"{'it was' if n_web == 1 else 'they were'} not looked up or checked."
+        )
     n_broken = len(bundle.paper.broken_refs)
     n_unused = len(bundle.paper.unused_bibkeys)
     n_retracted = len(_retracted_groups(bundle.verifications))
@@ -864,18 +923,31 @@ def render_methodology(bundle: ReviewBundle) -> str:
         if n_links
         else ""
     )
-    hygiene_line = (
-        f"Source-level hygiene checks ran on the .tex source: "
-        f"{n_broken} broken cross-reference{'' if n_broken == 1 else 's'} "
-        f"(\\ref/\\cref to a non-existent \\label), "
-        f"{n_unused} unused bibliography entr{'y' if n_unused == 1 else 'ies'} "
-        f"(in the .bib but never \\cite-d), "
+    record_checks = (
         f"{n_retracted} retracted citation{'' if n_retracted == 1 else 's'} "
         f"(per OpenAlex / Retraction Watch), "
         f"{n_weak} resolved on title/author only (year differs), "
         f"{n_outdated} arXiv-cited entr{'y' if n_outdated == 1 else 'ies'} with a published "
-        f"version{link_clause}."
+        f"version"
     )
+    if bundle.paper.source_format == "tex":
+        hygiene_line = (
+            f"Source-level hygiene checks ran on the .tex source: "
+            f"{n_broken} broken cross-reference{'' if n_broken == 1 else 's'} "
+            f"(\\ref/\\cref to a non-existent \\label), "
+            f"{n_unused} unused bibliography entr{'y' if n_unused == 1 else 'ies'} "
+            f"(in the .bib but never \\cite-d), "
+            f"{record_checks}{link_clause}."
+        )
+    else:
+        # The source-level checks need the .tex; saying they ran on a PDF (with
+        # zero counts) reads as a clean bill of health that was never issued.
+        hygiene_line = (
+            f"Citation hygiene on the resolved records: {record_checks}. Source-level "
+            "checks (broken cross-references, unused bibliography entries, link health, "
+            "reproducibility checklist, anonymization audit) need .tex input and did not "
+            "run on this PDF."
+        )
     if bundle.paper.checklist_found:
         # 4-space indent + blank line so it dedents uniformly with the template below.
         hygiene_line += "\n\n    " + _checklist_methodology_sentence(bundle)
@@ -925,7 +997,7 @@ def render_methodology(bundle: ReviewBundle) -> str:
     resolve to any record in Crossref, Semantic Scholar, arXiv, or OpenAlex. Of the citations
     that did resolve, {bundle.fetched_full_text_count} were verified against the cited paper's full text and
     {bundle.abstract_only_count} were verified against the abstract only. {flagged} citation{"" if flagged == 1 else "s"} {"was" if flagged == 1 else "were"} flagged
-    in the section above.{unpaywall_note}
+    in the section above.{extra_counts}{unpaywall_note}
 
     {hygiene_line}
 

@@ -1194,3 +1194,49 @@ async def test_dblp_transient_does_not_disturb_s2_none(fast_resolver):
             unchecked = r.published_version_unchecked
     assert res.record.published_version_checked and res.record.published_version is None
     assert unchecked == 0 and cr.call_count == 0
+
+
+# ---------------------------------------------------------------------------
+# web resources: cited with a URL and an access date, not looked up
+
+
+_WEB = Reference(
+    ref_id="Anthropic2026",
+    raw_text="Anthropic. 2026. Claude Agent SDK. https://platform. claude.com/docs/en/agent-sdk/overview. "
+    "Version 0.2.154. Accessed 2026-10-05.",
+    authors=["Anthropic"],
+    title="Claude Agent SDK",
+    year=2026,
+)
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (_WEB.raw_text, True),
+        ("The MITRE Corporation. 2026. Enterprise Matrix. https: //attack.mitre.org/. Accessed 2026-11-09.", True),
+        ("Foo. 2020. Tool. [Online]. Available: www.example.org/tool", True),
+        # A DOI or arXiv ID means a scholarly record exists: look it up.
+        ("Kent, A. D. 2015. Data Set. https://doi.org/10.17021/1179829. Accessed 2020-01-01.", False),
+        ("Garza, L. 2025. PRvL. arXiv preprint arXiv:2508.05545. https://arxiv.org/abs/2508.05545. Accessed 2026-01-01.", False),
+        # A URL alone is not enough: plenty of papers carry a link to their PDF.
+        ("Smith, A. 2023. A toy paper. Toy J. https://example.org/toy.pdf", False),
+        # Nor an access date alone.
+        ("Kral, P. 2012. The Incident Handler's Handbook. SANS Institute. Accessed 2026-01-01.", False),
+    ],
+)
+def test_is_web_resource(raw, expected):
+    from prereview.resolve import is_web_resource
+
+    assert is_web_resource(Reference(ref_id="r", raw_text=raw)) is expected
+
+
+@pytest.mark.asyncio
+async def test_web_resource_is_not_looked_up(fast_resolver):
+    """It used to hit all four APIs and come back DEGRADED, which the review
+    reported as an infrastructure gap with exit code 3."""
+    with respx.mock(assert_all_called=False) as mock:
+        async with fast_resolver() as r:
+            res = await r.resolve(_WEB)
+    assert res.status == ResolutionStatus.NON_SCHOLARLY
+    assert mock.calls.call_count == 0

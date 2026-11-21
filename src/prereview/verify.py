@@ -258,6 +258,20 @@ class Verifier:
         fetch_cited: bool = True,
         verbose: bool = False,
     ) -> VerificationResult:
+        if resolution.status == ResolutionStatus.NON_SCHOLARLY:
+            return VerificationResult(
+                ref_id=reference.ref_id,
+                citation=citation,
+                reference=reference,
+                canonical=None,
+                verdict=Verdict.WEB_RESOURCE,
+                rationale=(
+                    "Cited as a web resource (a URL with an access date, no DOI or arXiv "
+                    "ID). Scholarly indexes are not expected to hold it, so whether it "
+                    "supports the claim was not checked."
+                ),
+                abstract_only=False,
+            )
         if resolution.status == ResolutionStatus.DEGRADED:
             # Couldn't resolve due to infrastructure (a source failed transiently after
             # retries) — distinct from an authoritative "not found", and never a ghost.

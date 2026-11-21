@@ -329,6 +329,12 @@ class Resolver:
         """
         doi = normalize_doi(ref.doi)
         arxiv_id = arxiv_id_of(ref)
+        if is_web_resource(ref, doi=doi, arxiv_id=arxiv_id):
+            # Not a scholarly work: looking it up only spends API budget (and keyless
+            # Semantic Scholar trips its circuit breaker quickly) to report a
+            # "degraded" result that reads as an infrastructure gap.
+            _log(self.verbose, f"{ref.ref_id}: web resource (URL + access date); not looked up")
+            return Resolution(status=ResolutionStatus.NON_SCHOLARLY)
         key = cache_key(
             doi=doi,
             arxiv_id=arxiv_id,
@@ -1176,6 +1182,29 @@ def cites_arxiv_version(ref: Reference) -> bool:
         return True
     hay = " ".join(x for x in (ref.venue, ref.url) if x)
     return bool(_ARXIV_VENUE_RE.search(hay))
+
+
+_URL_RE = re.compile(r"https?\s*:\s*//|\bwww\.", re.IGNORECASE)
+_ACCESS_DATE_RE = re.compile(
+    r"\b(?:last\s+)?(?:accessed|retrieved|visited|viewed)\b|\[online\]", re.IGNORECASE
+)
+
+
+def is_web_resource(
+    ref: Reference, *, doi: Optional[str] = None, arxiv_id: Optional[str] = None
+) -> bool:
+    """True when the entry is cited the way web resources are: a URL plus an access
+    date, with no DOI or arXiv ID.
+
+    Deliberately narrow. The access date is the convention for software, docs and
+    standards pages; a fabricated *paper* would not carry one, so this does not
+    turn a ghost citation into a quiet "not checked".
+    """
+    raw = ref.raw_text or ""
+    if doi or arxiv_id or _DOI_RE.search(raw) or re.search(r"\barxiv\b", raw, re.IGNORECASE):
+        return False
+    has_url = bool(ref.url) or bool(_URL_RE.search(raw))
+    return has_url and bool(_ACCESS_DATE_RE.search(raw))
 
 
 def _year_compatible(ref_year: Optional[int], rec_year: Optional[int], tolerance: int) -> bool:

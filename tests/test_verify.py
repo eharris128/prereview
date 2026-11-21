@@ -501,3 +501,13 @@ async def test_unpaywall_env_mailto_fallback(cache, monkeypatch):
             await v._unpaywall_oa("10.1234/toy", verbose=False)
     assert route.called
     assert "email=env%40example.edu" in str(route.calls[0].request.url)
+
+
+@pytest.mark.asyncio
+async def test_non_scholarly_resolution_is_a_web_resource_verdict(cache):
+    async with Verifier(cache=cache) as v:
+        r = await v.verify(
+            _cite(), _ref("1"), Resolution(status=ResolutionStatus.NON_SCHOLARLY), model="x", fetch_cited=False
+        )
+    assert r.verdict == Verdict.WEB_RESOURCE
+    assert r.verdict != Verdict.TARGET_UNAVAILABLE  # never a ghost

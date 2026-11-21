@@ -556,3 +556,25 @@ def test_oauth_token_autoloaded_from_env_file(tmp_path: Path, monkeypatch):
     _autoload_env(tmp_path / "p.tex")
     assert os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == "oat-secret"
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+
+
+def test_warns_up_front_when_s2_key_missing(tmp_path: Path, monkeypatch, capsys):
+    from prereview.models import CoverageReport
+
+    async def fake_run(*a, **kw):
+        out = tmp_path / "p.review.md"
+        out.write_text("# review\n")
+        return out, CoverageReport()
+
+    monkeypatch.setattr(cli, "run_pipeline", fake_run)
+    monkeypatch.setattr(cli, "_resolve_auth", lambda choice, parser: "litellm")
+    monkeypatch.delenv("S2_API_KEY", raising=False)
+    pdf = tmp_path / "p.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    (tmp_path / ".env").write_text("")
+    main([str(pdf)])
+    assert "S2_API_KEY is not set" in capsys.readouterr().err
+
+    monkeypatch.setenv("S2_API_KEY", "k")
+    main([str(pdf)])
+    assert "S2_API_KEY" not in capsys.readouterr().err

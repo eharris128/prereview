@@ -809,6 +809,7 @@ async def ingest_tex(
         _log(verbose, f"numerical-sanity pack: {len(numeric_findings)} finding(s)")
 
     return IngestedPaper(
+        source_format="tex",
         title=title,
         abstract=abstract,
         sections=[("body", body)],

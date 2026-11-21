@@ -182,15 +182,19 @@ async def run_pipeline(
 
     abstract_only_count = sum(1 for v in verifications if v.abstract_only)
     fetched_full_text_count = sum(
-        1 for v in verifications if not v.abstract_only and v.verdict != Verdict.TARGET_UNAVAILABLE
+        1
+        for v in verifications
+        if not v.abstract_only and v.verdict not in (Verdict.TARGET_UNAVAILABLE, Verdict.WEB_RESOURCE)
     )
 
     # Coverage integrity: partition each citation's outcome so the review can disclose
     # what it could and couldn't check, and the CLI can pick an honest exit code.
-    resolution_degraded = verification_degraded = ghost = resolved = 0
+    resolution_degraded = verification_degraded = ghost = resolved = web = 0
     for v in verifications:
         res = canonical_by_ref.get(v.ref_id)
-        if res is not None and res.status == ResolutionStatus.DEGRADED:
+        if v.verdict == Verdict.WEB_RESOURCE:
+            web += 1
+        elif res is not None and res.status == ResolutionStatus.DEGRADED:
             resolution_degraded += 1
         elif v.verdict == Verdict.VERIFICATION_UNAVAILABLE:
             verification_degraded += 1  # resolved record, but the verify call failed after retries
@@ -206,6 +210,7 @@ async def run_pipeline(
         ghost_unresolved=ghost,
         resolution_degraded=resolution_degraded,
         verification_degraded=verification_degraded,
+        web_resources=web,
         recovered_after_retry=resolver.recovered_after_retry,
         circuit_broken_sources=resolver.circuit_broken_sources,
         published_version_unchecked=getattr(resolver, "published_version_unchecked", 0),
