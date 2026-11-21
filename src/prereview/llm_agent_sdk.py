@@ -121,6 +121,10 @@ def _build_options(
         # forever waiting on an interactive prompt that nothing will answer.
         permission_mode="dontAsk",
         max_turns=1,
+        # The CLI turns on extended thinking by default; the litellm path never does.
+        # Left on, the bibliography parse spent ~9k hidden thinking tokens and took
+        # 137s (vs 29s off) for identical output, blowing the 120s turn timeout.
+        thinking={"type": "disabled"},
         env=_child_env(num_retries=num_retries, timeout_s=timeout_s),
     )
 

@@ -142,6 +142,9 @@ async def test_options_strip_the_claude_code_harness():
     assert opts.mcp_servers == {}
     assert opts.permission_mode == "dontAsk"
     assert opts.max_turns == 1
+    # Parity with litellm (no thinking). The CLI default thinks, which pushed a real
+    # bibliography parse past the 120s turn timeout.
+    assert opts.thinking == {"type": "disabled"}
     # A plain string replaces the system prompt; a preset dict would prepend the
     # whole Claude Code agent prompt.
     assert opts.system_prompt == "SYS"
