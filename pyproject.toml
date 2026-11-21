@@ -14,7 +14,7 @@ dependencies = [
     "httpx==0.28.1",
     "litellm==1.99.0",
     "pydantic==2.13.5",
-    "pypdf==6.16.2",
+    "pypdfium2==5.15.2",
     "tenacity==9.1.4",
 ]
 
@@ -25,8 +25,8 @@ dev = [
     "respx==0.23.1",
 ]
 # Claude Code OAuth auth path (opt-in via --auth oauth). Kept optional so the
-# default install stays light: the SDK pulls in mcp/jsonschema/anyio, and the
-# feature additionally needs the `claude` CLI on PATH.
+# default install stays light: the SDK pulls in mcp/jsonschema/anyio and ships
+# its own copy of the `claude` CLI.
 oauth = [
     "claude-agent-sdk==0.2.150",
 ]

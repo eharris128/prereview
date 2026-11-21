@@ -2,7 +2,7 @@
 
 Approach:
 
-1. Extract raw text with pypdf, lightly cleaned (re-join hyphenated line breaks,
+1. Extract raw text with PDFium (see ``pdf_text``), lightly cleaned (re-join hyphenated line breaks,
    collapse runs of whitespace).
 2. Heuristically locate the title, abstract, and references section.
 3. Use the LLM (Sonnet by default) to convert the references section into a
@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
 from .llm import acompletion_json
+from .pdf_text import pdf_page_texts
 from .models import Citation, IngestedPaper, Reference
 from .venue_rules import DEFAULT_VENUE, audit_submission_pdf, get_rules
 
@@ -45,27 +47,10 @@ def page_texts(pdf_path: Path) -> list[str]:
     is therefore unable to answer "which page does the bibliography start on?".
     The desk-reject length guard (U1/U3) needs that, so the per-page list is the
     primary extractor and :func:`extract_text` is derived from it. Each element is
-    one page's raw extracted text (``""`` for a page pypdf cannot read), so the
+    one page's extracted text (``""`` for a page that cannot be read), so the
     returned list length is always the page count.
     """
-    import logging as _logging
-
-    from pypdf import PdfReader
-
-    pypdf_logger = _logging.getLogger("pypdf")
-    prev_level = pypdf_logger.level
-    pypdf_logger.setLevel(_logging.ERROR)
-    try:
-        reader = PdfReader(str(pdf_path))
-        pages = []
-        for page in reader.pages:
-            try:
-                pages.append(page.extract_text() or "")
-            except Exception:
-                pages.append("")
-    finally:
-        pypdf_logger.setLevel(prev_level)
-    return pages
+    return pdf_page_texts(pdf_path)
 
 
 def _clean_extracted(text: str) -> str:
@@ -92,7 +77,7 @@ def find_references_start_page(pages: list[str]) -> Optional[int]:
     Uses the **last** page matching the high-precision header regex — mirroring
     :func:`split_at_references`, which takes the last "References" occurrence
     because a stray earlier one (a forward reference, or a per-page running header
-    pypdf repeats on every page) would otherwise undercount the technical pages and
+    the extractor repeats on every page) would otherwise undercount the technical pages and
     silently suppress a real over-length desk-reject. Returns ``None`` rather than
     guessing when no page matches — a two-column PDF whose references start mid-page
     simply does not isolate, which the length guard reports as a warning, never a
@@ -229,7 +214,7 @@ async def parse_references(
                 continue
             # Sanity check: the raw_text the LLM gave us should appear in the input.
             # We do a loose check (collapse whitespace) rather than exact equality.
-            if _normalize_ws(raw_text)[:80] not in _normalize_ws(refs_section):
+            if _squash(raw_text)[:80] not in _squash(refs_section):
                 _log(verbose, f"dropping ref {ref_id}: raw_text not in source")
                 continue
             year = item.get("year")
@@ -256,6 +241,26 @@ def _normalize_ws(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+# Characters an LLM copying a reference may normalize (or a PDF may encode) differently
+# from the source: curly vs straight quotes, the dash family, ligatures via NFKC.
+_SQUASH_MAP = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
+})
+
+
+def _squash(s: str) -> str:
+    """Text for the "is this reference really in the source?" check.
+
+    Drops ALL whitespace rather than collapsing it: extractors differ on whether a
+    column break or kerned gap is a space ("andReiter" vs "and Reiter"), and a
+    reference must not be dropped over that. Still a strict substring check on
+    the characters themselves, so an invented reference cannot pass.
+    """
+    s = unicodedata.normalize("NFKC", s).translate(_SQUASH_MAP)
+    return re.sub(r"\s+", "", s)
+
+
 # ---------------------------------------------------------------------------
 # in-text citation detection
 
@@ -271,7 +276,13 @@ _INLINE_AY_CITE = re.compile(
 # The paragraph break catches section transitions left as ``\n\nHeading\n`` by
 # the TeX stripper, so a sentence near the end of one section doesn't bleed
 # into the heading text of the next.
-_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z\[\(])|\n\s*\n")
+# Abbreviations that end in a period but do not end a sentence. "Coull et al. (2007)"
+# was split after "al." (the "(" passes the lookahead), leaving "Coull et al." as
+# the whole cite-site sentence. Python lookbehinds are fixed-width, hence one each.
+_SENTENCE_SPLIT = re.compile(
+    r"(?<=[.!?])(?<!\bal\.)(?<!e\.g\.)(?<!i\.e\.)(?<!\bcf\.)(?<!\bvs\.)(?<!\bFig\.)(?<!\bEq\.)"
+    r"\s+(?=[A-Z\[\(])|\n\s*\n"
+)
 
 
 def _expand_numeric_range(s: str) -> list[str]:
@@ -349,6 +360,25 @@ def find_citations(
             if ref_id:
                 citations.append(Citation(ref_id=ref_id, sentence=sentence))
 
+    # Forms the strict pattern above cannot express: multi-word organizational
+    # authors ("(The MITRE Corporation 2026)", "(National Institute of Standards and
+    # Technology 2026)") and three-or-more author lists ("(Slagell, Lakkaraju, and
+    # Luo 2006)"). Matched by year plus a name check against the parsed reference,
+    # so an arbitrary parenthetical with a year in it does not become a citation.
+    seen = {(c.ref_id, c.sentence) for c in citations}
+    for m in _PAREN_GROUP.finditer(body):
+        if _PAREN_AY_CITE.fullmatch(m.group(0)):
+            continue  # already handled above
+        sentence = None
+        for chunk in _split_ay_cluster(m.group(1)):
+            ref_id = _match_named_chunk(chunk, references)
+            if not ref_id:
+                continue
+            sentence = sentence or _surrounding_sentence(body, m.span())
+            if (ref_id, sentence) not in seen:
+                seen.add((ref_id, sentence))
+                citations.append(Citation(ref_id=ref_id, sentence=sentence))
+
     for m in _INLINE_AY_CITE.finditer(body):
         sentence = _surrounding_sentence(body, m.span())
         ref_id = _match_ay_to_ref(f"{m.group(1)}, {m.group(2)}", lookup)
@@ -356,6 +386,43 @@ def find_citations(
             citations.append(Citation(ref_id=ref_id, sentence=sentence))
 
     return citations
+
+
+_PAREN_GROUP = re.compile(r"\(([^()]{1,300}?\b\d{4}[a-z]?)\)")
+_NAMED_CHUNK = re.compile(
+    r"^(?:(?:e\.g\.|i\.e\.|see|cf\.)[,\s]+)?(?P<names>[A-Z][^;]*?)[,\s]+(?P<year>\d{4})[a-z]?$"
+)
+
+
+def _name_words(s: str) -> list[str]:
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).split()
+
+
+def _match_named_chunk(chunk: str, references: dict[str, Reference]) -> Optional[str]:
+    """Match one "<names> <year>" cite chunk against references of that year.
+
+    A reference matches when the chunk's names begin with its first author's
+    surname ("Slagell, Lakkaraju, and Luo" vs "Slagell, A."), or equal its whole
+    first-author string, which is how organizational authors are written ("The
+    MITRE Corporation"). Exactly one match is required; ambiguity returns None.
+    """
+    m = _NAMED_CHUNK.match(chunk.strip())
+    if not m:
+        return None
+    names = _name_words(m.group("names"))
+    year = int(m.group("year"))
+    if not names:
+        return None
+    hits: list[str] = []
+    for ref_id, ref in references.items():
+        if ref.year != year or not ref.authors:
+            continue
+        first = ref.authors[0]
+        whole = _name_words(first)
+        surname = _name_words(first.split(",", 1)[0] if "," in first else (first.split() or [""])[-1])
+        if (whole and names == whole) or (surname and names[: len(surname)] == surname):
+            hits.append(ref_id)
+    return hits[0] if len(hits) == 1 else None
 
 
 def _split_ay_cluster(s: str) -> list[str]:

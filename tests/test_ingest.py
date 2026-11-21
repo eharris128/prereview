@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pypdf
+from prereview import pdf_text
 import pytest
 
 from prereview import ingest
@@ -27,26 +27,12 @@ from prereview.ingest import (
 from prereview.models import Reference
 
 
-def _fake_reader_cls(page_list: list[str]):
-    """A stand-in for ``pypdf.PdfReader`` whose ``.pages`` yield ``page_list``.
+def _fake_pages(monkeypatch, page_list: list[str]) -> None:
+    """Stand in for PDFium so per-page extraction runs without a binary fixture.
 
-    Lets the per-page extraction be exercised without a binary PDF fixture —
-    ``page_texts`` does ``from pypdf import PdfReader`` at call time, so patching
-    ``pypdf.PdfReader`` with this is sufficient.
+    ``_pdfium_pages`` returns raw per-page text; normalization still runs on top.
     """
-
-    class _FakePage:
-        def __init__(self, text: str):
-            self._text = text
-
-        def extract_text(self) -> str:
-            return self._text
-
-    class _FakeReader:
-        def __init__(self, _path):
-            self.pages = [_FakePage(t) for t in page_list]
-
-    return _FakeReader
+    monkeypatch.setattr(pdf_text, "_pdfium_pages", lambda source: list(page_list))
 
 
 def test_split_at_references_picks_last_header():
@@ -210,6 +196,24 @@ async def test_parse_references_drops_hallucinated_entries(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_parse_references_keeps_a_ref_despite_spacing_and_quote_differences(monkeypatch):
+    """Kral2012 was dropped from a real run: the extractor ran words together while
+    the LLM's copy was spaced, and apostrophes differed. Same characters, so keep it."""
+    refs_section = "Kral,P.2012. TheIncident Handler’s Handbook. Giac gcih gold paper.\n"
+
+    async def fake_json(**kw):
+        return {"format": "author-year", "refs": [{
+            "ref_id": "Kral2012",
+            "raw_text": "Kral, P. 2012. The Incident Handler's Handbook. Giac gcih gold paper.",
+            "title": "The Incident Handler's Handbook", "authors": ["P. Kral"], "year": 2012,
+        }]}
+
+    monkeypatch.setattr(ingest, "acompletion_json", fake_json)
+    _, refs = await parse_references(refs_section, model="anthropic/claude-sonnet-4-6")
+    assert "Kral2012" in refs
+
+
+@pytest.mark.asyncio
 async def test_parse_references_empty_input(monkeypatch):
     fmt, refs = await parse_references("", model="anthropic/claude-sonnet-4-6")
     assert refs == {}
@@ -221,7 +225,7 @@ async def test_parse_references_empty_input(monkeypatch):
 
 def test_page_texts_preserves_page_boundaries(monkeypatch):
     pages = ["Page one body.", "Page two body.", "References\n[1] A. Author. Title. 2020."]
-    monkeypatch.setattr(pypdf, "PdfReader", _fake_reader_cls(pages))
+    _fake_pages(monkeypatch, pages)
     got = page_texts(Path("dummy.pdf"))
     assert got == pages
     assert len(got) == 3  # page_count derives from the list length
@@ -231,7 +235,7 @@ def test_extract_text_delegates_and_cleans(monkeypatch):
     # extract_text must keep its single-string contract: join pages + unwrap
     # line-break hyphens.
     pages = ["neural-\nnetwork", "second page"]
-    monkeypatch.setattr(pypdf, "PdfReader", _fake_reader_cls(pages))
+    _fake_pages(monkeypatch, pages)
     text = extract_text(Path("dummy.pdf"))
     assert "neuralnetwork" in text
     assert "second page" in text
@@ -265,7 +269,7 @@ async def test_ingest_pdf_populates_layout_fields(monkeypatch):
         "More body text in the middle.",
         "References\n[1] A. Author. A cited paper. 2020.",
     ]
-    monkeypatch.setattr(pypdf, "PdfReader", _fake_reader_cls(pages))
+    _fake_pages(monkeypatch, pages)
 
     async def fake_parse(refs_section, *, model, verbose=False):
         return "numeric", {}
@@ -278,3 +282,80 @@ async def test_ingest_pdf_populates_layout_fields(monkeypatch):
     # TeX-only structure fields stay at defaults on the PDF path.
     assert paper.author_block is None
     assert paper.section_titles == []
+
+
+# ---------------------------------------------------------------------------
+# PDFium normalization
+
+
+def test_pdfium_line_endings_and_soft_hyphen_marks_are_normalized(monkeypatch):
+    """PDFium emits CRLF and marks a joined line-break hyphen with U+FFFE
+    ("evalu\\ufffeation"); both must vanish or sentences and refs won't match."""
+    _fake_pages(monkeypatch, ["the evalu￾ation of\r\nagents"])
+    assert page_texts(Path("dummy.pdf")) == ["the evaluation of\nagents"]
+
+
+def test_real_pdf_extraction_keeps_word_spacing(tmp_path):
+    """End to end through PDFium on a generated PDF: words must stay separate."""
+    pdfium = pytest.importorskip("pypdfium2")
+    raw = pdfium.raw
+    doc = pdfium.PdfDocument.new()
+    page = doc.new_page(612, 792)
+    obj = raw.FPDFPageObj_NewTextObj(doc.raw, b"Helvetica", 10.0)
+    text = "attacker activity is recorded"
+    buf = (text + "\0").encode("utf-16-le")
+    raw.FPDFText_SetText(obj, (raw.FPDF_WCHAR * (len(buf) // 2)).from_buffer_copy(buf))
+    raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, 72, 700)
+    raw.FPDFPage_InsertObject(page.raw, obj)
+    raw.FPDFPage_GenerateContent(page.raw)
+    out = tmp_path / "t.pdf"
+    doc.save(str(out))
+    assert "attacker activity is recorded" in page_texts(out)[0]
+
+
+# ---------------------------------------------------------------------------
+# author-year forms the strict pattern missed (found on a real AAAI paper)
+
+
+def _ref(ref_id: str, author: str, year: int) -> Reference:
+    return Reference(ref_id=ref_id, raw_text=ref_id, authors=[author], year=year)
+
+
+def test_find_citations_matches_multiword_organizational_authors():
+    refs = {
+        "mitre": _ref("mitre", "The MITRE Corporation", 2026),
+        "nist": _ref("nist", "National Institute of Standards and Technology", 2026),
+    }
+    body = (
+        "Behavior is described in ATT&CK terms (The MITRE Corporation 2026). "
+        "A privacy impact assessment covers handling (National Institute of Standards and Technology 2026)."
+    )
+    got = {c.ref_id for c in find_citations(body, refs, "author-year")}
+    assert got == {"mitre", "nist"}
+
+
+def test_find_citations_matches_three_author_lists():
+    refs = {"slagell": _ref("slagell", "Slagell, A.", 2006)}
+    body = "FLAIM offers several levels (Slagell, Lakkaraju, and Luo 2006)."
+    assert [c.ref_id for c in find_citations(body, refs, "author-year")] == ["slagell"]
+
+
+def test_find_citations_ignores_year_parentheticals_that_name_no_reference():
+    refs = {"slagell": _ref("slagell", "Slagell, A.", 2006)}
+    body = "The tool shipped in late 2006 (Version 3, 2006) and again (Slagell 2007)."
+    assert find_citations(body, refs, "author-year") == []
+
+
+def test_find_citations_refuses_an_ambiguous_name_match():
+    refs = {"a": _ref("a", "Wang, L.", 2026), "b": _ref("b", "Wang, Y.", 2026)}
+    body = "Two groups studied it (Wang, Li, and Chen 2026)."
+    assert find_citations(body, refs, "author-year") == []
+
+
+def test_et_al_does_not_end_the_cite_sentence():
+    """'Coull et al. (2007) recovered ...' was cut after 'al.', so the cite site's
+    sentence sent for verification was just 'Coull et al.'."""
+    refs = {"coull": _ref("coull", "Coull, S. E.", 2007)}
+    body = "Prior work. Coull et al. (2007) recovered real servers from anonymized traces. Next."
+    (cite,) = find_citations(body, refs, "author-year")
+    assert cite.sentence == "Coull et al. (2007) recovered real servers from anonymized traces."

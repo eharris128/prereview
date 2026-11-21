@@ -16,7 +16,6 @@ from __future__ import annotations
 import os
 import re
 import sys
-from io import BytesIO
 from typing import Optional
 
 import httpx
@@ -40,6 +39,7 @@ def _looks_like_oa_host(url: str) -> bool:
 from . import __version__
 from .cache import Cache, cache_key, verification_key
 from .llm import UsageLimitReached, acompletion_json
+from .pdf_text import pdf_text
 from .models import (
     CanonicalRecord,
     Citation,
@@ -525,27 +525,7 @@ class Verifier:
 
 
 def _extract_pdf_text(data: bytes) -> str:
-    import logging as _logging
-
-    from pypdf import PdfReader
-
-    # pypdf chatters about "Ignoring wrong pointing object" on many real PDFs.
-    # These are recoverable parse warnings, not errors — silence them so they
-    # don't drown out our own --verbose output.
-    pypdf_logger = _logging.getLogger("pypdf")
-    prev_level = pypdf_logger.level
-    pypdf_logger.setLevel(_logging.ERROR)
-    try:
-        reader = PdfReader(BytesIO(data))
-        parts: list[str] = []
-        for page in reader.pages:
-            try:
-                parts.append(page.extract_text() or "")
-            except Exception:
-                parts.append("")
-    finally:
-        pypdf_logger.setLevel(prev_level)
-    return "\n".join(parts)
+    return pdf_text(data)
 
 
 # ---------------------------------------------------------------------------
