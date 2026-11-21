@@ -14,8 +14,9 @@ and only under ``--gate`` (KTD-8).
 
 The table is keyed by the id passed as ``--venue``. With no venue selected (the
 default, and the only option while the table is empty) the venue-specific detectors
-do not run; the one venue-independent check — the ``--abstract-baseline``
-snapshot/diff — still does. The original AAAI-27 entry was removed on 2026-08-28
+do not run; the venue-independent ones still do — the ``--abstract-baseline``
+snapshot/diff here, plus :mod:`prereview.pdf_checks` (every PDF) and
+:mod:`prereview.kit_check` (``--kit``). The original AAAI-27 entry was removed on 2026-08-28
 after that deadline passed; ``git show 99b1e3e:src/prereview/venue_rules.py`` has
 it as a template for the next target venue.
 
