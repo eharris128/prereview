@@ -249,17 +249,25 @@ def test_unavailable_reason_names_the_missing_half(monkeypatch):
     assert "claude` CLI" in (llm_agent_sdk.unavailable_reason() or "")
 
 
-def test_cli_path_prefers_the_bundled_copy(monkeypatch, tmp_path):
-    """The SDK spawns its bundled CLI first; checking only PATH tested a different
-    binary (2.1.257 bundled vs 2.1.329 on PATH in the run that found this)."""
+def test_cli_path_prefers_the_installed_cli(monkeypatch, tmp_path):
+    """The bundled CLI is frozen with the SDK pin; it rejected Opus 5.5
+    ("version 2.1.280 or newer is required") where the installed one ran it."""
     bundled = tmp_path / "claude"
     bundled.write_text("")
     monkeypatch.setattr(llm_agent_sdk, "bundled_cli_path", lambda: bundled)
     monkeypatch.setattr(llm_agent_sdk.shutil, "which", lambda name: "/usr/bin/claude")
+    assert llm_agent_sdk.cli_path() == "/usr/bin/claude"
+
+    monkeypatch.setattr(llm_agent_sdk.shutil, "which", lambda name: None)
     assert llm_agent_sdk.cli_path() == str(bundled)
 
-    monkeypatch.setattr(llm_agent_sdk, "bundled_cli_path", lambda: None)
-    assert llm_agent_sdk.cli_path() == "/usr/bin/claude"
+
+async def test_options_pass_the_chosen_cli(monkeypatch):
+    """Left unset, the SDK spawns its bundled copy regardless of PATH."""
+    monkeypatch.setattr(llm_agent_sdk, "cli_path", lambda: "/usr/bin/claude")
+    seen: dict = {}
+    await _call([_assistant("ok"), _result()], seen)
+    assert seen["options"].cli_path == "/usr/bin/claude"
 
 
 def test_cli_logged_in_reads_auth_status(monkeypatch):

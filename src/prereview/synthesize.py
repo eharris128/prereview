@@ -1023,7 +1023,9 @@ def render_methodology(bundle: ReviewBundle) -> str:
 _PROSE_SYSTEM = (
     "You are a senior peer reviewer for a top venue (NeurIPS / ICLR-style). "
     "You write specific, grounded, fair-minded reviews. You do not hedge generically; "
-    "every strength and weakness names a concrete element of the paper. You output "
+    "every strength and weakness names a concrete element of the paper. Do not judge "
+    "whether a named model, software version, dataset or paper exists from your own "
+    "knowledge: it may postdate your training data. You output "
     "JSON exactly matching the requested schema, no prose, no fences."
 )
 
@@ -1156,7 +1158,11 @@ _REVIEWER2_SYSTEM = (
     "- Return an entry for EVERY dimension. If a dimension genuinely has no problem, return "
     'severity "none" for it — never silently skip a dimension.\n'
     "- Assign severity strictly against the rubric below. Do NOT default everything to "
-    '"minor"; if a real critical/major issue exists, say so.\n\n'
+    '"minor"; if a real critical/major issue exists, say so.\n'
+    "- Do not judge whether a named model, software version, dataset, tool or paper exists, "
+    "or is plausible, from your own knowledge: it may postdate your training data. Treat the "
+    "paper's names and versions as given. You may still ask that versions be pinned or "
+    "reported precisely; that is a reproducibility point, not a doubt about existence.\n\n"
     "PER-DIMENSION SEVERITY RUBRIC:\n"
     "- novelty/positioning — critical: the core contribution is already published (name the "
     "cited prior work it collapses into); major: the paper overclaims novelty relative to "

@@ -88,3 +88,25 @@ async def test_acompletion_json_raises_on_persistent_bad_json(monkeypatch):
     monkeypatch.setattr(litellm, "acompletion", fake)
     with pytest.raises(ValueError):
         await llm.acompletion_json(model="anthropic/claude-sonnet-4-6", user="q")
+
+
+@pytest.mark.parametrize(
+    "model, takes",
+    [
+        ("anthropic/claude-sonnet-4-6", True),
+        ("claude-haiku-4-5", True),
+        ("claude-opus-4-5-20251101", True),
+        ("claude-3-5-sonnet-20241022", True),
+        ("anthropic/claude-opus-4-7", False),
+        ("anthropic/claude-opus-4-8", False),
+        ("anthropic/claude-sonnet-5", False),
+        ("claude-sonnet-5-5", False),
+        ("anthropic/claude-opus-5-5", False),
+        ("claude-fable-5-2", False),
+    ],
+)
+def test_temperature_gated_by_model_version(model, takes):
+    """Opus 4.7+ and every 5.x model reject temperature; omitting it is always safe."""
+    from prereview.llm import _model_takes_temperature
+
+    assert _model_takes_temperature(model) is takes

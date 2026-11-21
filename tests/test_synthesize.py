@@ -1361,3 +1361,10 @@ def test_web_resource_is_neither_an_issue_nor_a_gap():
     assert syn.render_coverage_section(bundle) is None
     assert not bundle.coverage.has_coverage_gap
     assert "1 citation points to web resources" in syn.render_methodology(bundle)
+
+
+def test_synthesis_prompts_forbid_judging_existence_from_training_data():
+    """Reviewer-2 called Claude Sonnet 5 and the current CLI version implausible
+    because the synthesis model predated them."""
+    for system in (syn._PROSE_SYSTEM, syn._REVIEWER2_SYSTEM):
+        assert "may postdate your training data" in system

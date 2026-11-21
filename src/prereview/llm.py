@@ -66,10 +66,14 @@ _JSON_REATTEMPT = True
 def _model_takes_temperature(model: str) -> bool:
     if model in _NO_TEMPERATURE_MODELS:
         return False
-    # claude-opus-4-7 (and any future model with adaptive thinking) ships
-    # without a temperature knob. Hard-code the known case.
-    if "claude-opus-4-7" in model:
-        return False
+    # Opus 4.7 and later, and every Claude 5.x model, reject `temperature` (a 400,
+    # or for some only non-default values, which 0.0 is). Leaving it out is always
+    # accepted, so gate by version rather than wait for the error.
+    m = re.search(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d+))?(?!\d)", model)
+    if m:
+        major, minor = int(m.group(1)), int(m.group(2) or 0)
+        if major >= 5 or (major == 4 and minor >= 7):
+            return False
     return True
 
 

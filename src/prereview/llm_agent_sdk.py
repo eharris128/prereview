@@ -64,11 +64,7 @@ def sdk_importable() -> bool:
 
 
 def bundled_cli_path() -> Optional[Path]:
-    """The CLI shipped inside the ``claude_agent_sdk`` wheel, if present.
-
-    Mirrors the SDK's own lookup: it prefers this copy over anything on PATH, so it
-    is the CLI that actually runs (and the one whose version is pinned with the SDK).
-    """
+    """The CLI shipped inside the ``claude_agent_sdk`` wheel, if present."""
     try:
         import claude_agent_sdk
     except Exception:
@@ -79,11 +75,19 @@ def bundled_cli_path() -> Optional[Path]:
 
 
 def cli_path() -> Optional[str]:
-    """The CLI the SDK will spawn: its bundled copy first, then ``claude`` on PATH."""
+    """The CLI to spawn: ``claude`` on PATH first, else the SDK's bundled copy.
+
+    PATH first because the bundled copy is frozen at whatever shipped with the
+    pinned SDK, while an installed Claude Code keeps itself current: the bundled
+    2.1.257 rejected Opus 5.5 outright ("version 2.1.280 or newer is required")
+    where the installed 2.1.329 ran it. Passed to the SDK explicitly
+    (``cli_path``), since left alone the SDK prefers its bundled copy.
+    """
+    on_path = shutil.which(_CLI_NAME)
+    if on_path:
+        return on_path
     bundled = bundled_cli_path()
-    if bundled is not None:
-        return str(bundled)
-    return shutil.which(_CLI_NAME)
+    return str(bundled) if bundled is not None else None
 
 
 def cli_available() -> bool:
@@ -166,6 +170,7 @@ def _build_options(
     from claude_agent_sdk import ClaudeAgentOptions
 
     return ClaudeAgentOptions(
+        cli_path=cli_path(),
         model=resolve_model(model),
         # A plain string replaces the system prompt outright (--system-prompt).
         # A {"type": "preset", "preset": "claude_code"} dict would prepend the whole
@@ -191,6 +196,8 @@ def _build_options(
         # The CLI turns on extended thinking by default; the litellm path never does.
         # Left on, the bibliography parse spent ~9k hidden thinking tokens and took
         # 137s (vs 29s off) for identical output, blowing the 120s turn timeout.
+        # The CLI maps this onto what each model accepts (Sonnet 5.5 and Opus 5.5
+        # reject a raw {"type": "disabled"} at the API; through the CLI both ran).
         thinking={"type": "disabled"},
         # Each call would otherwise be saved as a session in the operator's Claude
         # Code history (one per citation verdict).
