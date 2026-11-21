@@ -206,8 +206,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "from $CLAUDE_CODE_OAUTH_TOKEN or an interactive `claude login` (spend "
             "counts against a Claude subscription; needs the [oauth] extra and the "
             "`claude` CLI). 'api-key' calls the Anthropic API with $ANTHROPIC_API_KEY. "
-            "'auto' (default) picks oauth only when $CLAUDE_CODE_OAUTH_TOKEN is set "
-            "and usable, else the API key."
+            "'auto' (default) picks oauth when $CLAUDE_CODE_OAUTH_TOKEN is set and "
+            "usable, else the API key, else an existing `claude login`."
         ),
     )
     p.add_argument("--verbose", action="store_true", help="Log every retrieval and verification step to stderr.")
@@ -279,7 +279,11 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:
         # Clean, actionable message instead of a raw traceback — the review either was
         # not written or is incomplete. Run with --verbose for the per-stage log.
-        print(f"prereview: failed — {type(e).__name__}: {e}", file=sys.stderr)
+        from . import pipeline
+
+        where = f" during {pipeline.current_stage}" if pipeline.current_stage else ""
+        detail = str(e) or "(no further detail)"
+        print(f"prereview: failed{where} — {type(e).__name__}: {detail}", file=sys.stderr)
         return 1
 
     print(str(out_path))
@@ -358,6 +362,17 @@ def _resolve_auth(choice: str, parser: argparse.ArgumentParser) -> str:
         return BACKEND_AGENT_SDK
     if has_key:
         return BACKEND_LITELLM
+    # Neither variable set: an interactive `claude login` is still a working
+    # subscription credential. Checked last so an explicit key always wins, and only
+    # when the OAuth path is installed (the check spawns the CLI).
+    if llm_agent_sdk.agent_sdk_available() and llm_agent_sdk.cli_logged_in():
+        # Say so: this spends subscription usage with no credential in sight.
+        print(
+            "prereview: no API key or token set; using your `claude login` "
+            "(Claude subscription). Pass --auth to choose explicitly.",
+            file=sys.stderr,
+        )
+        return BACKEND_AGENT_SDK
     if has_token:
         parser.error(
             "CLAUDE_CODE_OAUTH_TOKEN is set but the OAuth path is unavailable: "
@@ -365,8 +380,9 @@ def _resolve_auth(choice: str, parser: argparse.ArgumentParser) -> str:
             f"Set ANTHROPIC_API_KEY to use the API instead. {_ENV_HINT}"
         )
     parser.error(
-        "no Anthropic credentials found. Set CLAUDE_CODE_OAUTH_TOKEN (Claude "
-        f"subscription, needs the [oauth] extra) or ANTHROPIC_API_KEY. {_ENV_HINT}"
+        "no Anthropic credentials found. Set CLAUDE_CODE_OAUTH_TOKEN or run "
+        "`claude login` (Claude subscription, needs the [oauth] extra), or set "
+        f"ANTHROPIC_API_KEY. {_ENV_HINT}"
     )
 
 

@@ -47,6 +47,15 @@ _NO_TEMPERATURE_MODELS: set[str] = set()
 # library-managed retry-with-backoff and reraises the original exception on
 # exhaustion; callers (verify/synthesize) map that to a degraded outcome rather than
 # crashing or faking an abstention. Tunable in one place.
+class UsageLimitReached(RuntimeError):
+    """A subscription usage limit rejected the call.
+
+    Unlike other LLM failures this is not degraded per citation: every later call
+    would fail the same way, so the per-call failure boundaries re-raise it and the
+    run stops with the reset time instead of writing a review full of gaps.
+    """
+
+
 _LLM_NUM_RETRIES = 4
 _LLM_TIMEOUT_S = 120.0  # litellm's own default is 600s — too long for an interactive CLI
 # A malformed/partial JSON response often succeeds on a fresh call; re-attempt once

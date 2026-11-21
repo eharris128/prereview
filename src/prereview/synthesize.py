@@ -16,7 +16,7 @@ import sys
 import textwrap
 from typing import Iterable, Optional
 
-from .llm import acompletion_json
+from .llm import UsageLimitReached, acompletion_json
 from .resolve import arxiv_id_of, cites_arxiv_version
 from .models import (
     AnonymizationFindingKind,
@@ -1466,6 +1466,8 @@ async def synthesize_review(
     _log(verbose, f"prose pass via {bundle.synthesis_model}")
     try:
         prose = await _generate_prose(bundle, verbose=verbose)
+    except UsageLimitReached:
+        raise
     except Exception as e:
         # The prose pass is one of two LLM steps here. If it fails (after retries), keep the
         # deterministic sections — citation issues, hygiene, checklist, coverage,
@@ -1483,6 +1485,8 @@ async def synthesize_review(
         _log(verbose, f"reviewer-2 pass via {bundle.synthesis_model}")
         try:
             reviewer2 = await _generate_reviewer2(bundle, verbose=verbose)
+        except UsageLimitReached:
+            raise
         except Exception as e:
             _log(verbose, f"reviewer-2 pass failed: {e!r}; continuing without it")
             if bundle.coverage is not None:

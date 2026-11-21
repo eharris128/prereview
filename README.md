@@ -57,8 +57,8 @@ The CLI auto-loads these keys from a `.env` in the current directory, the input 
 
 | Variable | Purpose |
 |---|---|
-| `ANTHROPIC_API_KEY` | **Required** unless you use `--auth oauth`. Metered Anthropic API credits. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | Alternative to the above: routes spend to a Claude subscription. Needs the `[oauth]` extra and the `claude` CLI. |
+| `ANTHROPIC_API_KEY` | **Required** unless you use the OAuth path. Metered Anthropic API credits. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Alternative to the above: routes spend to a Claude subscription. Needs the `[oauth]` extra. An existing `claude login` works without it. |
 | `S2_API_KEY` | Optional but strongly recommended (free). The keyless Semantic Scholar pool rate-limits into the circuit breaker within a few calls, which also takes out the published-version check's primary source. |
 | `OPENALEX_API_KEY` | Optional. Keyed OpenAlex access. |
 | `PREREVIEW_MAILTO` | Optional but recommended. A contact email for the scholarly APIs: it joins Crossref's polite pool and is required by Unpaywall, so the Unpaywall open-access PDF route is skipped when unset (`--mailto` overrides). |
@@ -69,24 +69,27 @@ The CLI auto-loads these keys from a `.env` in the current directory, the input 
 
 `--auth api-key` (the Anthropic API) and `--auth oauth` (the Claude Code CLI, via the
 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk)) are interchangeable. The
-OAuth path needs the optional extra and the CLI on `PATH`:
+OAuth path needs the optional extra, which ships its own copy of the Claude Code CLI
+(a `claude` on `PATH` is used only if that copy is missing):
 
 ```bash
 uv pip install -e ".[oauth]"
-claude --version            # must resolve
 prereview draft.tex --auth oauth
 ```
 
 `--auth oauth` does not require the token variable at all: the CLI authenticates from
 `$CLAUDE_CODE_OAUTH_TOKEN` *or* an interactive `claude login`, so a machine already
-logged into Claude Code needs no token minted. `--auth auto` (the default) is stricter:
-it picks the OAuth path only when `$CLAUDE_CODE_OAUTH_TOKEN` is set *and* the path is
-usable, otherwise falling back to `ANTHROPIC_API_KEY`, so the backend never flips on
-the strength of a stored login you forgot about. Pin one explicitly when both are set,
-which is common under secret-injection wrappers.
+logged into Claude Code needs no token minted. `--auth auto` (the default) prefers
+explicit credentials: the OAuth path when `$CLAUDE_CODE_OAUTH_TOKEN` is set *and* the
+path is usable, otherwise `ANTHROPIC_API_KEY`. Only when neither is set does it fall
+back to a stored `claude login`, and it says so on stderr, so a key you did set always
+wins over a login you forgot about. Pin one explicitly when both are set, which is
+common under secret-injection wrappers.
 
 Spend on the OAuth path counts against Claude Code subscription limits: a review is one
-model call per citation plus a few, so a 50-reference paper is 50+ calls.
+model call per citation plus a few, so a 50-reference paper is 50+ calls. prereview
+warns once when the subscription reports a limit is near, and stops with the reset time
+if a limit is hit, rather than writing a review full of gaps.
 
 ## Two input modes
 
@@ -136,8 +139,8 @@ Models & plumbing
                            Credential path. 'oauth' drives the Claude Code CLI
                            ($CLAUDE_CODE_OAUTH_TOKEN or `claude login`); 'api-key'
                            calls the Anthropic API with $ANTHROPIC_API_KEY.
-                           Default: auto (oauth only when the token var is set
-                           and usable).
+                           Default: auto (token var if set and usable, else the
+                           API key, else an existing `claude login`).
   --model NAME             Retrieval/extraction model. Default: anthropic/claude-sonnet-4-6
   --synthesis-model NAME   Review-writing model.       Default: anthropic/claude-opus-4-7
   --no-fetch-cited         Don't download cited works' full text (abstract-only verification).
@@ -178,9 +181,11 @@ Review sections, in order: Review coverage & reliability (only when something de
 - The review leads with severity buckets, not a number. LLM reviewers skew generous (>95% accept rates in Keuper 2025), so the 1–10 rating sits behind `--show-rating` and is labeled as secondary.
 - Per-venue facts are data, detectors are generic: adding a venue is a `VenueRules` entry, not code.
 - Anthropic only, but either credential: a metered API key or a Claude Code OAuth
-  token. The OAuth backend pins `setting_sources=[]` and an empty tool set so the
-  Claude Code harness (CLAUDE.md, project settings, MCP servers, tools) can never
-  leak into a verification prompt and steer a verdict.
+  token. The OAuth backend pins `setting_sources=[]`, an empty tool set and
+  `--strict-mcp-config` so the Claude Code harness (CLAUDE.md, project settings, MCP
+  servers and claude.ai connectors, tools) can never leak into a verification prompt
+  and steer a verdict. It also turns off extended thinking (parity with the API path),
+  session persistence and non-essential traffic, so each call is one plain completion.
 
 ## Development
 

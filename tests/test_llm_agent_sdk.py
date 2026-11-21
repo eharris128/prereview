@@ -55,7 +55,7 @@ def _fake_query(messages, seen: dict | None = None):
 def _available(monkeypatch):
     """Neutralize the environment gate; these tests never touch a real CLI."""
     monkeypatch.setattr(llm_agent_sdk, "sdk_importable", lambda: True)
-    monkeypatch.setattr(llm_agent_sdk, "cli_on_path", lambda: True)
+    monkeypatch.setattr(llm_agent_sdk, "cli_available", lambda: True)
 
 
 async def _call(messages, seen=None, **kw):
@@ -145,6 +145,10 @@ async def test_options_strip_the_claude_code_harness():
     # Parity with litellm (no thinking). The CLI default thinks, which pushed a real
     # bibliography parse past the 120s turn timeout.
     assert opts.thinking == {"type": "disabled"}
+    # mcp_servers={} alone still lets the account's claude.ai connectors connect.
+    assert opts.strict_mcp_config is True
+    # Otherwise every verdict is saved as a session in the operator's history.
+    assert "no-session-persistence" in opts.extra_args
     # A plain string replaces the system prompt; a preset dict would prepend the
     # whole Claude Code agent prompt.
     assert opts.system_prompt == "SYS"
@@ -162,6 +166,75 @@ async def test_child_env_blanks_the_api_key_and_carries_retry_knobs():
     assert env["ANTHROPIC_API_KEY"] == ""
     assert env["CLAUDE_CODE_MAX_RETRIES"] == "4"
     assert env["API_TIMEOUT_MS"] == "120000"
+    # Suppresses the per-call Haiku session-title request.
+    assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+
+
+# ------------------------------------------------------------- timeout and limits
+
+
+def _hanging_then(messages, hangs: int):
+    """A query stand-in that hangs for the first ``hangs`` calls, then yields."""
+    import asyncio
+
+    calls = {"n": 0}
+
+    async def fake(*, prompt, options):
+        calls["n"] += 1
+        if calls["n"] <= hangs:
+            await asyncio.sleep(10)
+        for m in messages:
+            yield m
+
+    return fake, calls
+
+
+async def test_timeout_is_retried_once(monkeypatch):
+    fake, calls = _hanging_then([_assistant("ok"), _result()], hangs=1)
+    monkeypatch.setattr(claude_agent_sdk, "query", fake)
+    out = await llm_agent_sdk.agent_sdk_text(
+        model="anthropic/claude-sonnet-4-6", user="q", num_retries=0, timeout_s=0.05
+    )
+    assert out == "ok"
+    assert calls["n"] == 2
+
+
+async def test_timeout_after_retry_says_what_timed_out(monkeypatch):
+    fake, calls = _hanging_then([_assistant("ok"), _result()], hangs=99)
+    monkeypatch.setattr(claude_agent_sdk, "query", fake)
+    with pytest.raises(TimeoutError, match=r"claude-sonnet-4-6 .* within 0s \(5 chars in; 2 attempts\)"):
+        await llm_agent_sdk.agent_sdk_text(
+            model="anthropic/claude-sonnet-4-6", user="12345", num_retries=0, timeout_s=0.05
+        )
+    assert calls["n"] == 2
+
+
+def _rate_limit(status: str, utilization=None):
+    from claude_agent_sdk import RateLimitEvent, RateLimitInfo
+
+    return RateLimitEvent(
+        rate_limit_info=RateLimitInfo(
+            status=status, resets_at=1795334400, rate_limit_type="seven_day",
+            utilization=utilization,
+        ),
+        uuid="u",
+        session_id="s1",
+    )
+
+
+async def test_rate_limit_warning_is_printed_once_per_window(monkeypatch, capsys):
+    monkeypatch.setattr(llm_agent_sdk, "_RATE_LIMIT_WARNED", set())
+    msgs = [_rate_limit("allowed_warning", 0.82), _assistant("ok"), _result()]
+    await _call(msgs)
+    await _call(msgs)
+    err = capsys.readouterr().err
+    assert err.count("seven_day limit 82% used") == 1
+
+
+async def test_rate_limit_rejection_stops_the_run(monkeypatch):
+    """Must not degrade per citation: every later call would fail the same way."""
+    with pytest.raises(llm.UsageLimitReached, match="seven_day usage limit"):
+        await _call([_rate_limit("rejected"), _result(is_error=True)])
 
 
 # ------------------------------------------------------------------- availability
@@ -172,12 +245,44 @@ def test_unavailable_reason_names_the_missing_half(monkeypatch):
     assert "[oauth]" in (llm_agent_sdk.unavailable_reason() or "")
 
     monkeypatch.setattr(llm_agent_sdk, "sdk_importable", lambda: True)
-    monkeypatch.setattr(llm_agent_sdk, "cli_on_path", lambda: False)
+    monkeypatch.setattr(llm_agent_sdk, "cli_available", lambda: False)
     assert "claude` CLI" in (llm_agent_sdk.unavailable_reason() or "")
 
 
+def test_cli_path_prefers_the_bundled_copy(monkeypatch, tmp_path):
+    """The SDK spawns its bundled CLI first; checking only PATH tested a different
+    binary (2.1.257 bundled vs 2.1.329 on PATH in the run that found this)."""
+    bundled = tmp_path / "claude"
+    bundled.write_text("")
+    monkeypatch.setattr(llm_agent_sdk, "bundled_cli_path", lambda: bundled)
+    monkeypatch.setattr(llm_agent_sdk.shutil, "which", lambda name: "/usr/bin/claude")
+    assert llm_agent_sdk.cli_path() == str(bundled)
+
+    monkeypatch.setattr(llm_agent_sdk, "bundled_cli_path", lambda: None)
+    assert llm_agent_sdk.cli_path() == "/usr/bin/claude"
+
+
+def test_cli_logged_in_reads_auth_status(monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(llm_agent_sdk, "cli_path", lambda: "/x/claude")
+
+    def fake_run(argv, **kw):
+        assert argv == ["/x/claude", "auth", "status"]
+        return subprocess.CompletedProcess(argv, 0, stdout='{"loggedIn": true}', stderr="")
+
+    monkeypatch.setattr(llm_agent_sdk.subprocess, "run", fake_run)
+    assert llm_agent_sdk.cli_logged_in() is True
+
+    monkeypatch.setattr(
+        llm_agent_sdk.subprocess, "run",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, stdout="not json", stderr=""),
+    )
+    assert llm_agent_sdk.cli_logged_in() is False
+
+
 async def test_agent_sdk_text_refuses_when_unavailable(monkeypatch):
-    monkeypatch.setattr(llm_agent_sdk, "cli_on_path", lambda: False)
+    monkeypatch.setattr(llm_agent_sdk, "cli_available", lambda: False)
     with pytest.raises(RuntimeError, match="unavailable"):
         await llm_agent_sdk.agent_sdk_text(
             model="anthropic/claude-sonnet-4-6", user="q", num_retries=1, timeout_s=5.0

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from prereview import cli
 from prereview.cli import _autoload_env, _DOTENV_KEYS, _build_parser, main
 
 
@@ -409,11 +410,12 @@ def _auth_env(monkeypatch, tmp_path: Path):
     llm.set_backend(original)
 
 
-def _sdk(monkeypatch, *, available: bool) -> None:
+def _sdk(monkeypatch, *, available: bool, logged_in: bool = False) -> None:
     from prereview import llm_agent_sdk
 
     monkeypatch.setattr(llm_agent_sdk, "sdk_importable", lambda: available)
-    monkeypatch.setattr(llm_agent_sdk, "cli_on_path", lambda: available)
+    monkeypatch.setattr(llm_agent_sdk, "cli_available", lambda: available)
+    monkeypatch.setattr(llm_agent_sdk, "cli_logged_in", lambda: logged_in)
 
 
 def test_auth_defaults_to_auto():
@@ -453,6 +455,53 @@ def test_auto_errors_with_no_credentials(monkeypatch, _auth_env):
         _auth_env()
 
 
+def test_auto_uses_a_stored_login_when_nothing_else_is_set(monkeypatch, _auth_env, capsys):
+    """With no key and no token, a `claude login` is the only working credential.
+    auto uses it, but says so, since it spends subscription usage unprompted."""
+    from prereview import llm
+
+    _sdk(monkeypatch, available=True, logged_in=True)
+    assert _auth_env() == llm.BACKEND_AGENT_SDK
+    assert "claude login" in capsys.readouterr().err
+
+
+def test_auto_prefers_an_api_key_over_a_stored_login(monkeypatch, _auth_env):
+    """A key you set must beat a login you forgot about."""
+    from prereview import llm
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    _sdk(monkeypatch, available=True, logged_in=True)
+    assert _auth_env() == llm.BACKEND_LITELLM
+
+
+def test_auto_ignores_a_stored_login_when_sdk_missing(monkeypatch, _auth_env):
+    _sdk(monkeypatch, available=False, logged_in=True)
+    with pytest.raises(SystemExit):
+        _auth_env()
+
+
+def test_failure_message_names_the_stage_and_never_ends_blank(tmp_path: Path, monkeypatch, capsys):
+    """A bare asyncio TimeoutError has no message; the run failed with
+    'failed — TimeoutError: ' and nothing to act on."""
+    from prereview import pipeline
+
+    async def boom(*a, **kw):
+        pipeline._enter_stage(False, f"Stage 1: ingesting (pdf mode) {tmp_path}/x.pdf")
+        raise TimeoutError()
+
+    monkeypatch.setattr(cli, "run_pipeline", boom)
+    monkeypatch.setattr(cli, "_resolve_auth", lambda choice, parser: "litellm")
+    pdf = tmp_path / "x.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    (tmp_path / ".env").write_text("")
+
+    assert main([str(pdf)]) == 1
+    err = capsys.readouterr().err
+    assert "during Stage 1: ingesting (pdf mode)" in err
+    assert str(tmp_path) not in err
+    assert "TimeoutError: (no further detail)" in err
+
+
 def test_explicit_api_key_ignores_an_available_oauth_token(monkeypatch, _auth_env):
     from prereview import llm
 
@@ -484,7 +533,7 @@ def test_explicit_oauth_does_not_fall_back(monkeypatch, _auth_env, capsys):
 def test_explicit_oauth_works_without_a_token_env_var(monkeypatch, _auth_env):
     """An interactive `claude login` is a working OAuth credential with no env var
     set, so --auth oauth must not demand one; the CLI is the authority on whether
-    it can authenticate. (auto still requires the explicit token -- see above.)"""
+    it can authenticate. (auto prefers explicit credentials -- see above.)"""
     from prereview import llm
 
     _sdk(monkeypatch, available=True)

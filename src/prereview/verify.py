@@ -39,7 +39,7 @@ def _looks_like_oa_host(url: str) -> bool:
 
 from . import __version__
 from .cache import Cache, cache_key, verification_key
-from .llm import acompletion_json
+from .llm import UsageLimitReached, acompletion_json
 from .models import (
     CanonicalRecord,
     Citation,
@@ -362,6 +362,8 @@ class Verifier:
                 temperature=0.0,
                 verbose=verbose,
             )
+        except UsageLimitReached:
+            raise
         except Exception as e:
             _log(verbose, f"LLM call failed for {reference.ref_id}: {e!r}")
             return VerificationResult(

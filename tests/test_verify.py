@@ -422,6 +422,20 @@ async def test_llm_failure_is_verification_unavailable_not_abstract_thin(cache, 
     assert r.verdict == Verdict.VERIFICATION_UNAVAILABLE
 
 
+async def test_usage_limit_is_not_degraded_per_citation(cache, monkeypatch):
+    """A subscription limit fails every later call the same way, so it must stop
+    the run instead of turning each citation into verification-unavailable."""
+    from prereview.llm import UsageLimitReached
+
+    async def limited(**_):
+        raise UsageLimitReached("seven_day usage limit reached")
+
+    monkeypatch.setattr(verify_mod, "acompletion_json", limited)
+    async with Verifier(cache=cache) as v:
+        with pytest.raises(UsageLimitReached):
+            await v.verify(_cite(), _ref("1"), _res(_canonical(abstract="a")), model="x", fetch_cited=False)
+
+
 @pytest.mark.asyncio
 async def test_ghost_rationale_names_the_resolvers_near_misses(tmp_path):
     """A real paper with the wrong year in the .bib looks like a ghost; the verdict

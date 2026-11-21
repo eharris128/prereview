@@ -893,6 +893,20 @@ async def test_synthesize_review_survives_prose_failure(monkeypatch):
     assert "could not be generated" in md  # coverage section discloses the prose failure
 
 
+async def test_synthesize_review_does_not_swallow_a_usage_limit(monkeypatch):
+    from prereview.llm import UsageLimitReached
+
+    bundle = _make_bundle([_v(Verdict.SUPPORTS, ref_id="1")])
+    bundle.coverage = CoverageReport()
+
+    async def limited(bundle, *, verbose=False):
+        raise UsageLimitReached("limit")
+
+    monkeypatch.setattr(syn, "_generate_prose", limited)
+    with pytest.raises(UsageLimitReached):
+        await syn.synthesize_review(bundle, run_reviewer2=False)
+
+
 # ---------------------------------------------------------------------------
 # U4: adversarial Reviewer-2 pass
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -29,6 +30,18 @@ from .verify import Verifier
 def _log(verbose: bool, msg: str) -> None:
     if verbose:
         print(f"[prereview] {msg}", file=sys.stderr, flush=True)
+
+
+# The stage the pipeline is in, so a failure can say where it happened even when
+# the run was not --verbose. Single-run CLI state; read by cli.main on failure.
+current_stage: str = ""
+
+
+def _enter_stage(verbose: bool, msg: str) -> None:
+    global current_stage
+    # Drop the trailing input/output path: "Stage 1: ingesting (pdf mode) /x/y.pdf".
+    current_stage = re.sub(r"\s+/.*$", "", msg)
+    _log(verbose, msg)
 
 
 def _backup_if_exists(out: Path) -> Optional[Path]:
@@ -69,7 +82,7 @@ async def run_pipeline(
 
     suffix = pdf_path.suffix.lower()
     if suffix == ".tex":
-        _log(verbose, f"Stage 1: ingesting (tex mode) {pdf_path}")
+        _enter_stage(verbose, f"Stage 1: ingesting (tex mode) {pdf_path}")
         paper = await ingest_tex(
             pdf_path,
             model=model,
@@ -84,7 +97,7 @@ async def run_pipeline(
             run_numeric=run_numeric,
         )
     else:
-        _log(verbose, f"Stage 1: ingesting (pdf mode) {pdf_path}")
+        _enter_stage(verbose, f"Stage 1: ingesting (pdf mode) {pdf_path}")
         paper = await ingest_pdf(pdf_path, model=model, verbose=verbose, venue=venue)
     _log(verbose, f"  parsed {len(paper.references)} references, {len(paper.citations)} in-text citations")
     if not paper.references:
@@ -103,13 +116,13 @@ async def run_pipeline(
         )
 
     if paper.link_checks:
-        _log(verbose, f"Stage 1.5: probing {len(paper.link_checks)} URLs for reachability")
+        _enter_stage(verbose, f"Stage 1.5: probing {len(paper.link_checks)} URLs for reachability")
         paper.link_checks = await check_links(paper.link_checks, verbose=verbose)
         n_bad = sum(1 for c in paper.link_checks if not c.ok)
         _log(verbose, f"  {n_bad} URL{'s' if n_bad != 1 else ''} unreachable")
 
     if run_artifacts:
-        _log(verbose, "Stage 1.6: checking claimed artifacts (HF / GitHub)")
+        _enter_stage(verbose, "Stage 1.6: checking claimed artifacts (HF / GitHub)")
         from .artifacts import check_artifacts
 
         body_text = "\n\n".join(b for _, b in paper.sections) if paper.sections else ""
@@ -117,7 +130,7 @@ async def run_pipeline(
             paper.link_checks, body_text, hf_token=os.environ.get("HF_TOKEN"), verbose=verbose
         )
 
-    _log(verbose, "Stage 2: resolving references")
+    _enter_stage(verbose, "Stage 2: resolving references")
     canonical_by_ref: dict[str, Resolution] = {}
     async with Resolver(
         cache=cache,
@@ -133,7 +146,7 @@ async def run_pipeline(
                 tag = resolution.record.source if resolution.record else resolution.status.value
                 _log(verbose, f"  {ref_id}: {tag}")
 
-    _log(verbose, "Stage 3: verifying claim support")
+    _enter_stage(verbose, "Stage 3: verifying claim support")
     verifications: list[VerificationResult] = []
     async with Verifier(cache=cache, polite_mailto=polite_mailto) as verifier:
         for cit in paper.citations:
@@ -157,7 +170,7 @@ async def run_pipeline(
 
     openreview_degraded = False
     if run_openreview:
-        _log(verbose, "Stage 3.5: enriching cited papers with OpenReview decisions")
+        _enter_stage(verbose, "Stage 3.5: enriching cited papers with OpenReview decisions")
         from .openreview_enrich import enrich_with_openreview
 
         _, openreview_degraded = await enrich_with_openreview(
@@ -212,12 +225,12 @@ async def run_pipeline(
         coverage=coverage,
     )
 
-    _log(verbose, "Stage 4: synthesizing review")
+    _enter_stage(verbose, "Stage 4: synthesizing review")
     markdown = await synthesize_review(
         bundle, verbose=verbose, run_reviewer2=run_reviewer2, show_rating=show_rating
     )
 
-    _log(verbose, f"Stage 5: writing {out}")
+    _enter_stage(verbose, f"Stage 5: writing {out}")
     bak = _backup_if_exists(out)
     if bak is not None:
         _log(verbose, f"  backed up previous review to {bak}")

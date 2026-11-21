@@ -20,9 +20,16 @@ and ``max_tokens``. Both are accepted and ignored on this path.
 from __future__ import annotations
 
 import asyncio
+import json
+import platform
 import shutil
+import subprocess
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
+
+from .llm import UsageLimitReached
 
 _CLI_NAME = "claude"
 
@@ -31,9 +38,20 @@ MISSING_SDK_HINT = (
     '    uv pip install -e ".[oauth]"'
 )
 MISSING_CLI_HINT = (
-    f"the `{_CLI_NAME}` CLI was not found on PATH. The Agent SDK drives it as a "
-    "subprocess, so Claude Code must be installed."
+    f"no `{_CLI_NAME}` CLI was found: the Agent SDK's bundled copy is missing and "
+    "none is on PATH. The SDK drives it as a subprocess, so Claude Code must be "
+    "installed."
 )
+
+# A turn that blows the timeout is retried this many extra times before the call
+# fails. The CLI already retries API errors itself (CLAUDE_CODE_MAX_RETRIES); this
+# covers the case it cannot see: a turn that is still streaming when we give up.
+_TIMEOUT_RETRIES = 1
+
+# Usage-limit windows already warned about this process, so a long run warns once
+# per window instead of once per call.
+_RATE_LIMIT_WARNED: set[str] = set()
+
 
 
 def sdk_importable() -> bool:
@@ -45,9 +63,55 @@ def sdk_importable() -> bool:
     return True
 
 
-def cli_on_path() -> bool:
-    """True if the ``claude`` CLI the SDK shells out to is available."""
-    return shutil.which(_CLI_NAME) is not None
+def bundled_cli_path() -> Optional[Path]:
+    """The CLI shipped inside the ``claude_agent_sdk`` wheel, if present.
+
+    Mirrors the SDK's own lookup: it prefers this copy over anything on PATH, so it
+    is the CLI that actually runs (and the one whose version is pinned with the SDK).
+    """
+    try:
+        import claude_agent_sdk
+    except Exception:
+        return None
+    name = "claude.exe" if platform.system() == "Windows" else _CLI_NAME
+    path = Path(claude_agent_sdk.__file__).parent / "_bundled" / name
+    return path if path.is_file() else None
+
+
+def cli_path() -> Optional[str]:
+    """The CLI the SDK will spawn: its bundled copy first, then ``claude`` on PATH."""
+    bundled = bundled_cli_path()
+    if bundled is not None:
+        return str(bundled)
+    return shutil.which(_CLI_NAME)
+
+
+def cli_available() -> bool:
+    """True if the SDK has a ``claude`` CLI to shell out to."""
+    return cli_path() is not None
+
+
+def cli_logged_in(timeout_s: float = 20.0) -> bool:
+    """True if the CLI reports a stored login (``claude auth status``).
+
+    Lets ``--auth auto`` use an interactive ``claude login`` without a token in the
+    environment. Any failure (no CLI, timeout, unparseable output) reads as False:
+    this only decides a default, it never blocks an explicit choice.
+    """
+    cli = cli_path()
+    if cli is None:
+        return False
+    try:
+        out = subprocess.run(
+            [cli, "auth", "status"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        ).stdout
+        return bool(json.loads(out).get("loggedIn"))
+    except Exception:
+        return False
 
 
 def agent_sdk_available() -> bool:
@@ -57,14 +121,14 @@ def agent_sdk_available() -> bool:
     injects one on every run) can't select a backend that would fail at the first
     model call.
     """
-    return sdk_importable() and cli_on_path()
+    return sdk_importable() and cli_available()
 
 
 def unavailable_reason() -> Optional[str]:
     """The actionable half of the failure, or None when the path is usable."""
     if not sdk_importable():
         return MISSING_SDK_HINT
-    if not cli_on_path():
+    if not cli_available():
         return MISSING_CLI_HINT
     return None
 
@@ -117,6 +181,9 @@ def _build_options(
         # instructions into every verification prompt.
         setting_sources=[],
         mcp_servers={},
+        # mcp_servers={} only adds nothing; the CLI still connects the account's
+        # claude.ai connectors on top. --strict-mcp-config is what keeps them out.
+        strict_mcp_config=True,
         # If the model somehow emits a tool call anyway, deny it rather than block
         # forever waiting on an interactive prompt that nothing will answer.
         permission_mode="dontAsk",
@@ -125,6 +192,9 @@ def _build_options(
         # Left on, the bibliography parse spent ~9k hidden thinking tokens and took
         # 137s (vs 29s off) for identical output, blowing the 120s turn timeout.
         thinking={"type": "disabled"},
+        # Each call would otherwise be saved as a session in the operator's Claude
+        # Code history (one per citation verdict).
+        extra_args={"no-session-persistence": None},
         env=_child_env(num_retries=num_retries, timeout_s=timeout_s),
     )
 
@@ -144,7 +214,38 @@ def _child_env(*, num_retries: int, timeout_s: float) -> dict[str, str]:
         "ANTHROPIC_API_KEY": "",
         "CLAUDE_CODE_MAX_RETRIES": str(num_retries),
         "API_TIMEOUT_MS": str(int(timeout_s * 1000)),
+        # Without this every call also sends a Haiku request to title the session,
+        # which spends subscription usage on nothing prereview reads.
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     }
+
+
+def _note_rate_limit(info: Any) -> None:
+    """Warn once per window as a usage limit nears; stop cleanly once it is hit."""
+    status = getattr(info, "status", None)
+    window = getattr(info, "rate_limit_type", None) or "usage"
+    resets_at = getattr(info, "resets_at", None)
+    resets = (
+        datetime.fromtimestamp(resets_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        if resets_at
+        else "unknown"
+    )
+    if status == "rejected":
+        raise UsageLimitReached(
+            f"the Claude subscription's {window} usage limit has been reached "
+            f"(resets {resets}). Re-run after the reset, or use --auth api-key."
+        )
+    if status == "allowed_warning" and window not in _RATE_LIMIT_WARNED:
+        _RATE_LIMIT_WARNED.add(window)
+        used = getattr(info, "utilization", None)
+        pct = f"{used:.0%} used" if isinstance(used, (int, float)) else "nearing its limit"
+        print(
+            f"prereview: warning: Claude subscription {window} limit {pct} "
+            f"(resets {resets}). A full review makes one call per citation plus the "
+            "synthesis calls; --auth api-key bills the API instead.",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 async def agent_sdk_text(
@@ -165,7 +266,13 @@ async def agent_sdk_text(
     if reason is not None:
         raise RuntimeError(f"--auth oauth is unavailable: {reason}")
 
-    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, query
+    from claude_agent_sdk import (
+        AssistantMessage,
+        RateLimitEvent,
+        ResultMessage,
+        TextBlock,
+        query,
+    )
 
     options = _build_options(
         model=model, system=system, num_retries=num_retries, timeout_s=timeout_s
@@ -178,25 +285,47 @@ async def agent_sdk_text(
             flush=True,
         )
 
-    chunks: list[str] = []
-    result_text: Optional[str] = None
-    terminal_reason: Optional[str] = None
-    is_error = False
-    api_error_status: Any = None
-
-    # The SDK yields until the subprocess is done; a wedged CLI would otherwise hang
-    # the whole pipeline, so bound the turn the way the litellm path bounds a request.
-    async with asyncio.timeout(timeout_s):
-        async for message in query(prompt=user, options=options):
-            if isinstance(message, AssistantMessage):
-                for block in message.content:
-                    if isinstance(block, TextBlock):
-                        chunks.append(block.text)
-            elif isinstance(message, ResultMessage):
-                terminal_reason = message.terminal_reason
-                result_text = message.result
-                is_error = bool(message.is_error)
-                api_error_status = message.api_error_status
+    for attempt in range(_TIMEOUT_RETRIES + 1):
+        chunks: list[str] = []
+        result_text: Optional[str] = None
+        terminal_reason: Optional[str] = None
+        is_error = False
+        api_error_status: Any = None
+        try:
+            # The SDK yields until the subprocess is done; a wedged CLI would otherwise
+            # hang the whole pipeline, so bound the turn the way the litellm path
+            # bounds a request.
+            async with asyncio.timeout(timeout_s):
+                async for message in query(prompt=user, options=options):
+                    if isinstance(message, AssistantMessage):
+                        for block in message.content:
+                            if isinstance(block, TextBlock):
+                                chunks.append(block.text)
+                    elif isinstance(message, RateLimitEvent):
+                        _note_rate_limit(message.rate_limit_info)
+                    elif isinstance(message, ResultMessage):
+                        terminal_reason = message.terminal_reason
+                        result_text = message.result
+                        is_error = bool(message.is_error)
+                        api_error_status = message.api_error_status
+            break
+        except TimeoutError:
+            if attempt < _TIMEOUT_RETRIES:
+                if verbose:
+                    print(
+                        f"[llm] agent-sdk {options.model} turn exceeded {timeout_s:.0f}s; "
+                        "retrying once",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                continue
+            # asyncio's TimeoutError carries no message, which surfaced as a bare
+            # "failed — TimeoutError: " with nothing to act on.
+            raise TimeoutError(
+                f"agent-sdk {options.model} call did not finish within "
+                f"{timeout_s:.0f}s ({len(user)} chars in; "
+                f"{_TIMEOUT_RETRIES + 1} attempts)"
+            ) from None
 
     if is_error:
         raise RuntimeError(
