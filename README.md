@@ -69,8 +69,9 @@ The CLI auto-loads these keys from a `.env` in the current directory, the input 
 
 `--auth api-key` (the Anthropic API) and `--auth oauth` (the Claude Code CLI, via the
 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk)) are interchangeable. The
-OAuth path needs the optional extra, which ships its own copy of the Claude Code CLI
-(a `claude` on `PATH` is used only if that copy is missing):
+OAuth path needs the optional extra. It runs the Claude Code CLI on `PATH` when there is
+one (kept current by `claude update`, so newer models work), else the copy bundled with
+the SDK, which is frozen at the SDK's pinned version:
 
 ```bash
 uv pip install -e ".[oauth]"
