@@ -137,6 +137,17 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--kit",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help=(
+            "(.tex) The venue's unpacked author kit. Flags style files and the template "
+            "version that differ from the kit's, and packages/commands its template "
+            "marks as forbidden. Works with or without --venue."
+        ),
+    )
+    p.add_argument(
         "--gate",
         action="store_true",
         help=(
@@ -237,6 +248,19 @@ def main(argv: list[str] | None = None) -> int:
 
     out: Path = (args.out or pdf_path.with_suffix(".review.md")).expanduser().resolve()
 
+    kit: Path | None = None
+    if args.kit is not None:
+        kit = args.kit.expanduser().resolve()
+        if not kit.is_dir():
+            parser.error(f"--kit must be the unpacked author-kit folder: {kit}")
+        if suffix != ".tex":
+            print(
+                "prereview: warning: --kit compares source files and needs .tex input; "
+                "ignored for this PDF.",
+                file=sys.stderr,
+            )
+            kit = None
+
     _autoload_env(pdf_path)
 
     set_backend(_resolve_auth(args.auth, parser))
@@ -278,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_numeric=args.run_numeric,
                 run_artifacts=args.run_artifacts,
                 run_openreview=args.run_openreview,
+                kit=kit,
                 verbose=args.verbose,
             )
         )

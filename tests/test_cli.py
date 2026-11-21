@@ -578,3 +578,34 @@ def test_warns_up_front_when_s2_key_missing(tmp_path: Path, monkeypatch, capsys)
     monkeypatch.setenv("S2_API_KEY", "k")
     main([str(pdf)])
     assert "S2_API_KEY" not in capsys.readouterr().err
+
+
+def test_kit_must_be_a_folder(tmp_path: Path, capsys):
+    tex = tmp_path / "p.tex"
+    tex.write_text(r"\documentclass{article}")
+    with pytest.raises(SystemExit):
+        main([str(tex), "--kit", str(tmp_path / "missing")])
+    assert "unpacked author-kit folder" in capsys.readouterr().err
+
+
+def test_kit_is_ignored_for_pdf_input_with_a_warning(tmp_path: Path, monkeypatch, capsys):
+    from prereview.models import CoverageReport
+
+    seen: dict = {}
+
+    async def fake_run(*a, **kw):
+        seen.update(kw)
+        out = tmp_path / "p.review.md"
+        out.write_text("# review\n")
+        return out, CoverageReport()
+
+    monkeypatch.setattr(cli, "run_pipeline", fake_run)
+    monkeypatch.setattr(cli, "_resolve_auth", lambda choice, parser: "litellm")
+    pdf = tmp_path / "p.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    (tmp_path / ".env").write_text("")
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    main([str(pdf), "--kit", str(kit)])
+    assert seen["kit"] is None
+    assert "--kit compares source files and needs .tex input" in capsys.readouterr().err

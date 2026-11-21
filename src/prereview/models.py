@@ -292,6 +292,15 @@ class SubmissionFindingKind(str, Enum):
     CHANGED_ABSTRACT = "changed_abstract"
     COLOR_TABLE = "color_table"
     CHECKLIST_INCOMPLETE = "checklist_incomplete"
+    UNDER_LENGTH = "under_length"  # below the venue's minimum page count
+    PAPER_SIZE = "paper_size"  # a page is not the venue's paper size
+    ANONYMITY_MISMATCH = "anonymity_mismatch"  # anonymized PDF for a named venue
+    # Venue-independent (pdf_checks / kit_check): run without --venue.
+    WORKING_TITLE = "working_title"  # title reads as a file/working name
+    UNEMBEDDED_FONT = "unembedded_font"
+    LEFTOVER_MARKER = "leftover_marker"  # rendered ??, [?], [TBD], TODO:
+    KIT_MISMATCH = "kit_mismatch"  # style file / template version differs from the author kit
+    FORBIDDEN_PACKAGE = "forbidden_package"  # package/command the kit's template forbids
 
 
 class SubmissionSeverity(str, Enum):

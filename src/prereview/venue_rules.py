@@ -55,13 +55,23 @@ _Sev = SubmissionSeverity
 @dataclass(frozen=True)
 class VenueRules:
     venue_id: str
-    page_limit_technical: int  # max pages of technical content (references excluded)
+    # Max pages of technical content (references excluded); None when the venue
+    # only limits the whole PDF (see page_limit_total).
+    page_limit_technical: Optional[int]
     references_excluded: bool
     requires_abstract: bool
     min_abstract_words: int  # below this, a non-empty abstract reads as a placeholder
     checklist_required: bool
     placeholder_markers: tuple[str, ...]  # lowercased substrings that betray a stub
     color_table_macros: tuple[str, ...]  # color macros the venue's press rules reject in tables
+    # Max pages for the whole PDF, references included (common for workshops, e.g.
+    # "up to 9 pages including references"). Exact on PDF input: no boundary to find.
+    page_limit_total: Optional[int] = None
+    page_min: Optional[int] = None  # minimum pages for the whole PDF ("min of 5 pages")
+    # False for venues that review with author names. The anonymization audit is then
+    # skipped, and an anonymized PDF gets a warning (it may still be deliberate).
+    anonymized: bool = True
+    paper_size_pt: Optional[tuple[float, float]] = None  # e.g. (612, 792) for US letter
 
 
 # Keyed by the ``--venue`` id. Empty since 2026-08-28 (AAAI-27 removed after its
@@ -116,6 +126,35 @@ def check_length(
     isolated) else the whole PDF; an un-isolable boundary degrades to a warning."""
     if page_count is None:
         return []  # TeX / unknown — length is unmeasurable, no finding (renderer notes it)
+    findings: list[SubmissionFinding] = []
+    if rules.page_limit_total is not None and page_count > rules.page_limit_total:
+        findings.append(
+            SubmissionFinding(
+                kind=_Kind.OVER_LENGTH,
+                severity=_Sev.BLOCKER,
+                detail=(
+                    f"the PDF is {page_count} pages, over the {rules.page_limit_total}-page "
+                    "limit (references included)"
+                ),
+            )
+        )
+    if rules.page_min is not None and page_count < rules.page_min:
+        findings.append(
+            SubmissionFinding(
+                kind=_Kind.UNDER_LENGTH,
+                severity=_Sev.BLOCKER,
+                detail=f"the PDF is {page_count} pages, under the {rules.page_min}-page minimum",
+            )
+        )
+    if rules.page_limit_technical is None:
+        return findings
+    return findings + _check_technical_length(rules, page_count, references_start_page)
+
+
+def _check_technical_length(
+    rules: VenueRules, page_count: int, references_start_page: Optional[int]
+) -> list[SubmissionFinding]:
+    assert rules.page_limit_technical is not None
     isolated = references_start_page is not None
     technical = references_start_page if isolated else page_count
     if technical <= rules.page_limit_technical:
@@ -328,6 +367,7 @@ def audit_submission_tex(
     checklist_found: bool,
     checklist_findings: list[ChecklistFinding],
     abstract_baseline: Optional[Path] = None,
+    author_block: Optional[str] = None,
 ) -> list[SubmissionFinding]:
     """Source-level checks for TeX input (length is unmeasurable here, by design).
 
@@ -340,8 +380,82 @@ def audit_submission_tex(
         findings += check_placeholder_abstract(rules, abstract, strict=True)
         findings += check_color_tables(rules, tex_text)
         findings += check_checklist_completeness(rules, checklist_found, checklist_findings)
+        findings += check_anonymity_tex(rules, author_block)
     findings += check_changed_abstract(abstract, abstract_baseline)
     return findings
+
+
+def check_paper_size(
+    rules: VenueRules, page_sizes: list[tuple[float, float]]
+) -> list[SubmissionFinding]:
+    """Every page must match the venue's paper size (within 2pt, either orientation)."""
+    if rules.paper_size_pt is None or not page_sizes:
+        return []
+    w, h = rules.paper_size_pt
+
+    def ok(size: tuple[float, float]) -> bool:
+        a, b = size
+        return (abs(a - w) <= 2 and abs(b - h) <= 2) or (abs(a - h) <= 2 and abs(b - w) <= 2)
+
+    bad = [i for i, s in enumerate(page_sizes, start=1) if not ok(s)]
+    if not bad:
+        return []
+    a, b = page_sizes[bad[0] - 1]
+    return [
+        SubmissionFinding(
+            kind=_Kind.PAPER_SIZE,
+            severity=_Sev.BLOCKER,
+            detail=(
+                f"{len(bad)} page{'s' if len(bad) != 1 else ''} not {w:.0f}×{h:.0f}pt "
+                f"(page {bad[0]} is {a:.0f}×{b:.0f}pt) — check the paper-size setting"
+            ),
+        )
+    ]
+
+
+_ANON_PDF_RE = re.compile(r"\bAnonymous\s+(?:submission|author|authors|author\(s\))\b", re.IGNORECASE)
+
+
+def check_anonymity_pdf(rules: VenueRules, first_page: str) -> list[SubmissionFinding]:
+    """A venue that reviews with names, given an anonymized PDF. A warning, not a
+    blocker: some authors submit anonymously on purpose."""
+    if rules.anonymized:
+        return []
+    m = _ANON_PDF_RE.search(first_page or "")
+    if not m:
+        return []
+    return [
+        SubmissionFinding(
+            kind=_Kind.ANONYMITY_MISMATCH,
+            severity=_Sev.WARNING,
+            detail=(
+                f"{rules.venue_id} does not review anonymously, but page 1 reads as an "
+                "anonymized submission — add the author block unless this is deliberate"
+            ),
+            evidence=m.group(0),
+        )
+    ]
+
+
+def check_anonymity_tex(rules: VenueRules, author_block: Optional[str]) -> list[SubmissionFinding]:
+    """TeX counterpart of :func:`check_anonymity_pdf`: an empty or "Anonymous"
+    author block for a venue that reviews with names."""
+    if rules.anonymized:
+        return []
+    block = _strip_comments(author_block or "").strip()
+    if block and not re.search(r"\banonymous\b", block, re.IGNORECASE):
+        return []
+    return [
+        SubmissionFinding(
+            kind=_Kind.ANONYMITY_MISMATCH,
+            severity=_Sev.WARNING,
+            detail=(
+                f"{rules.venue_id} does not review anonymously, but the author block is "
+                f"{'anonymized' if block else 'empty'} — add the authors unless this is deliberate"
+            ),
+            evidence=block[:120],
+        )
+    ]
 
 
 def audit_submission_pdf(
@@ -350,15 +464,20 @@ def audit_submission_pdf(
     title: Optional[str],
     page_count: Optional[int],
     references_start_page: Optional[int],
+    page_sizes: Optional[list[tuple[float, float]]] = None,
+    first_page: str = "",
 ) -> list[SubmissionFinding]:
-    """The length check plus a safe (marker-only) placeholder-title check for PDF
-    input. The source-level checks need .tex and do not run here. Nothing runs
-    without a venue (``rules`` ``None``) — every PDF check is venue-specific."""
+    """The venue-specific PDF checks: length, a safe (marker-only) placeholder-title
+    check, paper size and anonymity policy. The source-level checks need .tex and
+    do not run here. Nothing runs without a venue (``rules`` ``None``); the
+    venue-independent PDF checks live in :mod:`prereview.pdf_checks`."""
     if rules is None:
         return []
     findings: list[SubmissionFinding] = []
     findings += check_length(rules, page_count, references_start_page)
     findings += check_placeholder_title(rules, title, strict=False)
+    findings += check_paper_size(rules, page_sizes or [])
+    findings += check_anonymity_pdf(rules, first_page)
     return findings
 
 

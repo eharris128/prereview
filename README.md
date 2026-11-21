@@ -102,7 +102,7 @@ prereview manuscript.tex --bib refs.bib   # explicit bibliography path
 
 The TeX path is preferred when available: it parses `\cite{}` commands and the BibTeX file directly, so the citation-to-bib linkage is exact rather than heuristic. The bibliography is auto-discovered from `\bibliography{}`, `\addbibresource{}`, or a sibling `references.bib`.
 
-All source-level guards (hygiene, link health, checklist, anonymization, numerical sanity, and the TeX side of submission readiness) need `.tex` input. On PDF input, `prereview` runs citation verification (including retraction detection) and, when a `--venue` entry is defined, the page-length and placeholder-title checks.
+All source-level guards (hygiene, link health, checklist, anonymization, numerical sanity, and the TeX side of submission readiness) need `.tex` input. On PDF input, `prereview` runs citation verification (including retraction detection) and venue-independent checks on every PDF: a title that reads as a file or working name, fonts that are not embedded, and leftover `??`, `[?]`, `[TBD]` or `TODO:` in the rendered text. When a `--venue` entry is defined it adds the length, paper-size, placeholder-title and anonymity-policy checks.
 
 ## CLI
 
@@ -123,6 +123,9 @@ Checks (on by default for .tex unless noted)
   --venue ID               Venue whose submission rules to check (desk-reject guard).
                            Default: none. Venue-specific checks are skipped. Venues
                            are data entries in venue_rules.VENUE_RULES.
+  --kit DIR                (.tex) The unpacked author kit. Flags style files and the
+                           template version that differ from the kit's, and the
+                           packages/commands its template marks as forbidden.
   --abstract-baseline PATH (.tex) Snapshot the abstract on first run; flag later runs
                            whose abstract changed substantially. Works without --venue.
   --gate                   Exit 4 if a hard desk-reject blocker is found (residual
@@ -180,7 +183,7 @@ Review sections, in order: Review coverage & reliability (only when something de
 - Identifiers beat searches, and searches are year-gated. Same-title records with the wrong year are common (mirror "journals" reprint famous papers, later editions of books), and one such Crossref record was observed out-ranking the real NeurIPS paper. The resolver never silently accepts one: a weak match is labelled as such everywhere the record is shown.
 - Every deterministic check is precision-over-recall and advisory-framed ("verify this", never "you did this"). Only `BLOCKER`-severity findings affect the exit code, and only under `--gate`.
 - The review leads with severity buckets, not a number. LLM reviewers skew generous (>95% accept rates in Keuper 2025), so the 1–10 rating sits behind `--show-rating` and is labeled as secondary.
-- Per-venue facts are data, detectors are generic: adding a venue is a `VenueRules` entry, not code.
+- Per-venue facts are data, detectors are generic: adding a venue is a `VenueRules` entry, not code. An entry can limit technical pages (references excluded) or the whole PDF (`page_limit_total`, `page_min`), set a `paper_size_pt`, and say whether review is `anonymized`; for a venue that reviews with names, the anonymization audit is skipped and an anonymized PDF is a warning. No entries ship: add one for the venue you are targeting, and pass `--kit` so the template facts come from the kit you downloaded rather than from a table that ages.
 - Anthropic only, but either credential: a metered API key or a Claude Code OAuth
   token. The OAuth backend pins `setting_sources=[]`, an empty tool set and
   `--strict-mcp-config` so the Claude Code harness (CLAUDE.md, project settings, MCP

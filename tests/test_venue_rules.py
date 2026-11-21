@@ -303,3 +303,51 @@ def test_audit_tex_without_venue_and_no_baseline_is_empty():
 
 def test_audit_pdf_without_venue_is_empty():
     assert audit_submission_pdf(None, title="", page_count=40, references_start_page=39) == []
+
+
+# ---------------------------------------------------------------------------
+# generic venue fields: whole-PDF limits, paper size, anonymity policy
+
+import dataclasses as _dc
+
+from prereview.venue_rules import check_anonymity_pdf, check_anonymity_tex, check_paper_size
+
+WORKSHOP = _dc.replace(
+    RULES,
+    venue_id="workshop",
+    page_limit_technical=None,
+    page_limit_total=9,
+    page_min=5,
+    anonymized=False,
+    paper_size_pt=(612.0, 792.0),
+)
+
+
+def test_total_limit_counts_references_and_is_exact():
+    (f,) = check_length(WORKSHOP, page_count=10, references_start_page=8)
+    assert f.kind == SubmissionFindingKind.OVER_LENGTH and f.severity == SubmissionSeverity.BLOCKER
+    assert "10 pages, over the 9-page limit" in f.detail
+    assert check_length(WORKSHOP, page_count=9, references_start_page=None) == []
+
+
+def test_minimum_length():
+    (f,) = check_length(WORKSHOP, page_count=4, references_start_page=None)
+    assert f.kind == SubmissionFindingKind.UNDER_LENGTH
+
+
+def test_paper_size_mismatch_names_the_page():
+    (f,) = check_paper_size(WORKSHOP, [(612, 792), (595, 842)])
+    assert "page 2 is 595×842pt" in f.detail
+    assert check_paper_size(WORKSHOP, [(612, 792), (792, 612)]) == []  # landscape ok
+
+
+def test_anonymized_pdf_for_a_named_venue_warns():
+    (f,) = check_anonymity_pdf(WORKSHOP, "dfir-agents\nAnonymous submission\nAbstract")
+    assert f.severity == SubmissionSeverity.WARNING
+    assert check_anonymity_pdf(RULES, "Anonymous submission") == []  # double-blind venue
+
+
+def test_anonymous_author_block_for_a_named_venue_warns():
+    assert check_anonymity_tex(WORKSHOP, "Anonymous Submission")
+    assert check_anonymity_tex(WORKSHOP, "")
+    assert check_anonymity_tex(WORKSHOP, "Ada Lovelace\\\\ Analytical Engines Ltd") == []

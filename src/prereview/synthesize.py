@@ -678,9 +678,11 @@ def render_submission_section(bundle: ReviewBundle) -> Optional[str]:
         )
     else:
         out.append(
-            "No `--venue` was selected, so only the venue-independent `--abstract-baseline` "
-            "diff ran. **Blockers** are desk-reject-eligible; **warnings** are approximate "
-            "and worth a manual look. All are advisory unless you pass `--gate`."
+            "No `--venue` was selected, so only the venue-independent checks ran (working "
+            "title, embedded fonts and leftover `??`/`[TBD]` on PDF input; `--kit` and "
+            "`--abstract-baseline` on .tex). **Blockers** are desk-reject-eligible; "
+            "**warnings** are approximate and worth a manual look. All are advisory unless "
+            "you pass `--gate`."
         )
     out.append("")
     blockers = [f for f in findings if f.severity == SubmissionSeverity.BLOCKER]
@@ -963,7 +965,7 @@ def render_methodology(bundle: ReviewBundle) -> str:
         hygiene_line += "\n\n    " + (
             "No venue was selected (`--venue`), so venue-specific submission-readiness "
             "desk-reject checks did not run."
-            + (f" The abstract-baseline diff flagged {n_sub} issue(s)." if n_sub else "")
+            + (f" The venue-independent checks flagged {n_sub} issue(s)." if n_sub else "")
         )
     # Once the numerical-sanity pack (U6) has run, the blanket "does not check
     # reported statistics" promise is no longer true — qualify it to what the pack

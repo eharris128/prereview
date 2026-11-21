@@ -596,3 +596,34 @@ We thank the Acme Lab.
     assert paper.references_start_page is None
     # Existing fields are undisturbed.
     assert any(c.ref_id == "cited" for c in paper.citations)
+
+
+@pytest.mark.asyncio
+async def test_named_author_venue_skips_anonymization_and_runs_kit(tmp_path: Path, monkeypatch):
+    import dataclasses
+
+    from prereview.models import SubmissionFindingKind
+    from prereview.venue_rules import VENUE_RULES, VenueRules
+
+    monkeypatch.setitem(VENUE_RULES, "named", VenueRules(
+        venue_id="named", page_limit_technical=None, references_excluded=True,
+        requires_abstract=False, min_abstract_words=0, checklist_required=False,
+        placeholder_markers=(), color_table_macros=(), anonymized=False,
+    ))
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    (kit / "T.tex").write_text("% \\usepackage{float} -- This package is specifically forbidden\n")
+    (tmp_path / "references.bib").write_text("")
+    tex = tmp_path / "paper.tex"
+    tex.write_text(
+        "\\documentclass{article}\n\\usepackage{float}\n\\title{dfir-agents}\n"
+        "\\author{Anonymous Submission}\n\\begin{document}\n\\maketitle\nBody.\n\\end{document}\n"
+    )
+    paper = await ingest_tex(tex, model="ignored", venue="named", kit=kit)
+    assert paper.anonymization_checked is False
+    kinds = {f.kind for f in paper.submission_findings}
+    assert {
+        SubmissionFindingKind.ANONYMITY_MISMATCH,
+        SubmissionFindingKind.WORKING_TITLE,
+        SubmissionFindingKind.FORBIDDEN_PACKAGE,
+    } <= kinds

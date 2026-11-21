@@ -725,11 +725,11 @@ def test_render_methodology_discloses_no_venue_selected():
     assert "Submission-readiness checks ran" not in md
 
 
-def test_render_methodology_no_venue_counts_abstract_diff():
+def test_render_methodology_no_venue_counts_venue_independent_findings():
     md = syn.render_methodology(
         _submission_bundle(checked=False, findings=[_changed_abstract_finding()])
     )
-    assert "abstract-baseline diff flagged 1 issue(s)" in md
+    assert "venue-independent checks flagged 1 issue(s)" in md
 
 
 def test_render_methodology_with_venue_keeps_ran_line():

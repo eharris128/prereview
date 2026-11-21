@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Optional
 
 from .llm import acompletion_json
+from .pdf_checks import audit_pdf_generic, pdf_page_sizes
 from .pdf_text import pdf_page_texts
 from .models import Citation, IngestedPaper, Reference
 from .venue_rules import DEFAULT_VENUE, audit_submission_pdf, get_rules
@@ -465,13 +466,22 @@ async def ingest_pdf(
     _log(verbose, f"found {len(citations)} in-text citations")
 
     refs_start = find_references_start_page(pages)
-    rules = get_rules(venue)  # None → no venue selected; the PDF checks are all venue-specific
+    rules = get_rules(venue)  # None → no venue selected; only the venue-independent checks run
+    page_sizes: list[tuple[float, float]] = []
+    if rules is not None and rules.paper_size_pt is not None:
+        try:
+            page_sizes = pdf_page_sizes(pdf_path)
+        except Exception as e:
+            _log(verbose, f"could not read page sizes: {e!r}")
     submission_findings = audit_submission_pdf(
         rules,
         title=title,
         page_count=len(pages),
         references_start_page=refs_start,
+        page_sizes=page_sizes,
+        first_page=pages[0] if pages else "",
     )
+    submission_findings += audit_pdf_generic(pdf_path, title=title, body=body)
     return IngestedPaper(
         title=title,
         abstract=abstract,

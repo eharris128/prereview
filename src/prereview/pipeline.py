@@ -74,6 +74,7 @@ async def run_pipeline(
     run_numeric: bool = True,
     run_artifacts: bool = False,
     run_openreview: bool = False,
+    kit: Optional[Path] = None,
     verbose: bool = False,
 ) -> tuple[Path, CoverageReport]:
     cache = Cache(cache_dir) if cache_dir else Cache()
@@ -95,6 +96,7 @@ async def run_pipeline(
             venue=venue,
             abstract_baseline=abstract_baseline,
             run_numeric=run_numeric,
+            kit=kit,
         )
     else:
         _enter_stage(verbose, f"Stage 1: ingesting (pdf mode) {pdf_path}")

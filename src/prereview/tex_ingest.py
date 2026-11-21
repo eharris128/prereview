@@ -42,6 +42,8 @@ from .texutils import AUTHOR_HEAD_RE as _AUTHOR_RE
 from .texutils import flatten_tex as _flatten_tex
 from .texutils import read_balanced as _read_balanced
 from .texutils import strip_comments as _strip_tex_comments
+from .kit_check import audit_against_kit
+from .pdf_checks import check_working_title
 from .venue_rules import DEFAULT_VENUE, audit_submission_tex, get_rules
 
 _CHECKSUB_RE = re.compile(r"\\checksubsection\b")
@@ -702,6 +704,7 @@ async def ingest_tex(
     venue: Optional[str] = DEFAULT_VENUE,
     abstract_baseline: Optional[Path] = None,
     run_numeric: bool = True,
+    kit: Optional[Path] = None,
 ) -> IngestedPaper:
     """Ingest a .tex file (and its sibling .bib) into an :class:`IngestedPaper`.
 
@@ -773,9 +776,13 @@ async def ingest_tex(
                 f"found {len(checklist_findings)} checklist issue(s) across {len(items)} item(s)",
             )
 
+    rules = get_rules(venue)  # None → no venue selected; only venue-independent checks run
     anonymization_checked = False
     anonymization_findings: list[AnonymizationFinding] = []
-    if run_anonymize:
+    if run_anonymize and rules is not None and not rules.anonymized:
+        # The venue reviews with author names: an "identity leak" is the point.
+        _log(verbose, f"anonymization audit skipped: {rules.venue_id} is not anonymized")
+    elif run_anonymize:
         anonymization_checked = True
         anonymization_findings = audit_anonymization(
             tex_text=tex_text,
@@ -787,7 +794,6 @@ async def ingest_tex(
         )
         _log(verbose, f"anonymization audit: {len(anonymization_findings)} finding(s)")
 
-    rules = get_rules(venue)  # None → no venue selected; only the abstract-baseline diff runs
     submission_findings: list[SubmissionFinding] = audit_submission_tex(
         rules,
         title=title,
@@ -796,7 +802,11 @@ async def ingest_tex(
         checklist_found=checklist_found,
         checklist_findings=checklist_findings,
         abstract_baseline=abstract_baseline,
+        author_block=author_block,
     )
+    submission_findings += check_working_title(title)
+    if kit is not None:
+        submission_findings += audit_against_kit(tex_path, tex_text, kit)
     _log(
         verbose,
         f"submission-readiness guard ({rules.venue_id if rules else 'no venue selected'}): "
